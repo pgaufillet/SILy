@@ -334,6 +334,79 @@ synchronised by NTP.
   two boards (+44 and +55–62 ppm) exceed the 25 ppm assumed so far: about
   160 ms per hour for the gateway.
 
+## 2026-11-21 — one T3S3 board, the flash file system
+
+Conditions: D91F00 on the laptop's USB, room temperature, firmware
+`SILY_T3S3` (MicroPython v1.29.0, ESP-IDF v5.5.2, littlefs v2.11.3); its
+flash vendor read from the eFuse: XMC. Two scripts run from RAM (`mpremote
+run`), the file system unmounted or remounted by them; the board was
+formatted and deployed again afterwards.
+
+### Raw flash (the 2 MB `vfs` partition through `esp32.Partition`)
+
+| Operation | median | p99 | longest |
+|---|---|---|---|
+| read 32 B | 84 µs | 89 µs | 183 µs |
+| read 128 B | 90 µs | 94 µs | 195 µs |
+| read 1024 B | 163 µs | 167 µs | 255 µs |
+| read 4096 B | 405 µs | 410 µs | 503 µs |
+| program 32 B | 178 µs | 7.3 ms | 10.1 ms |
+| program 128 B | 591 µs | 10.5 ms | 10.5 ms |
+| program 1024 B | 4.5 ms | 17.6 ms | 17.6 ms |
+| program 4096 B | 28.3 ms | 32.1 ms | 32.3 ms |
+| erase 4 KB, written sector (512) | 31.6 ms | 37.7 ms | 45.6 ms |
+| erase 4 KB, the old file system's sectors (512) | 40.1 ms | 47.6 ms | 56.1 ms |
+
+- A read costs about 80 µs whatever its size (a Python method call is
+  15 µs); a program about 4.4 µs per byte: ESP-IDF copies a buffer
+  outside internal RAM (the MicroPython heap is in PSRAM) through a 32-byte
+  bounce buffer, one cache-off window each. The p99 of small programs is
+  ESP-IDF's one-tick yield (10 ms at 100 Hz) after 20 ms of flash work.
+- Every erase and program stops both cores' cache and defers the
+  interrupts not in IRAM (the radio's DIO1 included). The datasheet
+  maximum of a 4 KB erase for this class of chip (XM25QH32C: 500 ms at
+  85 °C) was not seen in about 4,700 erases here: the longest was 56 ms.
+
+### The journal on littlefs
+
+The sources deployed (55 files), the journal filled past its 1 MB bound
+(65–71 free blocks of 512, as in the field), then `sily.journal` (64 KB
+segments) fed with one ~900 B record per 10 s and a 60 B line per 30 s, a
+sync every 60 s of simulated time: 24 segments (about 2,150 writes and 272
+syncs) per mount, the partition remounted each time through a Python block
+device timing every call (31 µs per call on top, included below).
+
+| Mount (readsize, lookahead bytes, mtime) | longest sync | longest write | writes > 52 ms | open | `statvfs` |
+|---|---|---|---|---|---|
+| 32, 32, on (the port's defaults) | 1494 ms | 600 ms | 17 % | 763 ms | 385 ms |
+| 32, 64, on | 1494 ms | 522 ms | 17 % | 767 ms | 385 ms |
+| 256, 32, on | 306 ms | 234 ms | 27 % | 198 ms | 97 ms |
+| 1024, 32, on | 194 ms | 207 ms | 16 % | 103 ms | 78 ms |
+| 1024, 64, on | 191 ms | 192 ms | 16 % | 109 ms | 78 ms |
+| 1024, 64, off | 194 ms | 206 ms | 16 % | 103 ms | 78 ms |
+
+- With the defaults, the long syncs are compactions of the journal
+  directory's metadata (about 12,400 reads of 32 B within its two blocks;
+  6 of 272 syncs), the long writes scans for free blocks (3,000–4,000
+  reads spread over about 300 blocks). In the field each boot starts a
+  segment, so the directory holds more entries than here (36 on the
+  gateway of the two-board run) and its compaction costs more (2.5 s
+  there).
+- With a 1 KB read size the same events take 150–200 ms (about 400 reads
+  of 1 KB). The files' SHA-256 were identical across the seven remounts and
+  back on the defaults: these options are not stored on the flash.
+- Left in every mount: a write that completes a 4 KB block pays an erase
+  and the programming of 4 KB, about 60 ms (16 % of the writes, about 1.4
+  per minute at this record rate); two erases when it also follows a sync
+  (the partly written last block is copied to a new one).
+- Since then `boot.py` remounts the partition with 1024, 64 and no time
+  stamps (`sily.flashfs`): `statvfs` on the freshly deployed sources took
+  40 ms on the board (261 ms with the defaults). The application then ran
+  14 minutes as a node alone (journal records every 10 s, a sync every
+  60 s, one segment rotated): longest write 107 ms, sync 18 ms; loop
+  lateness over the 30 ms bound 29 times, the longest 106 ms, 0.07 % deaf
+  (the node of the two-board run: a 957 ms write).
+
 ## 2026-10-19 — simulator speed, host
 
 `make simbench NODES=<n>` (`tools/simbench.py`, see its docstring): grid of
