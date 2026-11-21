@@ -297,6 +297,43 @@ then as a gateway. Journal records every 10 s.
 Load about 3 s on a phone (page 29 KB); the server's longest stretch 38 ms
 during the load, 19–37 ms per record while the page polls.
 
+## 2026-11-21 — two T3S3 boards, the box application, 75 minutes
+
+Conditions: a gateway (5854B0, address 0) and a node (D91F00, address 1)
+side by side indoors on the laptop's USB, 6bc2b1f deployed as `.py`, SF7,
+−9 dBm (RSSI −29 and −40 dBm), test traffic every 10 s, journal records
+every 10 s; both clocks set by `make configure` (checks −1 and +0 ms), no
+page opened until the node's, once, at the end. The laptop's clock is
+synchronised by NTP.
+
+### Test traffic and loop lateness
+
+- 440 of 440 test messages received, no duplicate; latency above the best
+  case: per-minute medians 1 ms, the longest 4717 ms.
+- Journal: the gateway's longest record write 2475 ms (its sync 2 ms), the
+  node's 957 ms (sync 687 ms).
+- Loop lateness over the 30 ms bound: gateway 207 wakes, 7059 ms deaf
+  (0.16 %), the longest 2461 ms (that write); node 169 wakes, 5053 ms deaf
+  (0.11 %), the longest 941 ms.
+
+### Clocks
+
+- The node placed by the gateway's clock offsets (`tools/survey.py
+  --clocks`): 409 minute records over 1:12:36, rate +18.4 ppm against the
+  gateway's clock. Against the node's own anchors: +64 ms at its boot (the
+  RTC `make configure` set; before the first offset, about a minute
+  later), +220 ms at the page's anchor 73 minutes later.
+- The gateway's RTC, free-running from `make configure`: 197 ms ahead of
+  the laptop after 75 minutes, about +44 ppm. The node's RTC, set by the
+  page, read 7 ms ahead of the laptop 3 minutes later: that anchor was
+  within about 10 ms of UTC. The node's own clock, from its two anchors:
+  about +55 ppm.
+- The offsets put a node on the gateway's clock: here about 190 ms ahead
+  of UTC at the end, most of the +220 ms; the rest, about 30–60 ms, is
+  the delivery's delay the offsets do not take off. The rates of these
+  two boards (+44 and +55–62 ppm) exceed the 25 ppm assumed so far: about
+  160 ms per hour for the gateway.
+
 ## 2026-10-19 — simulator speed, host
 
 `make simbench NODES=<n>` (`tools/simbench.py`, see its docstring): grid of
