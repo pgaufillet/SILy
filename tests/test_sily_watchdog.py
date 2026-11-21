@@ -6,7 +6,7 @@ timer), as after a hardware reset or a soft reset.
 
 import unittest
 
-from sily import watchdog
+from sily import flashfs, watchdog
 
 import run
 
@@ -134,16 +134,19 @@ class Feeds(unittest.TestCase):
 
 
 class BootFile(unittest.TestCase):
-    """``boot.py`` calls `watchdog.at_boot` and never raises: MicroPython
-    does not run main.py after a boot.py that raised."""
+    """``boot.py`` calls `watchdog.at_boot` then `flashfs.at_boot`, each
+    whatever the other did, and never raises: MicroPython does not run
+    main.py after a boot.py that raised."""
 
     def setUp(self):
-        self.saved = watchdog.at_boot
+        self.saved = watchdog.at_boot, flashfs.at_boot
+        self.remounts = []
+        flashfs.at_boot = lambda: self.remounts.append(1)
         with open(BOOT_PY) as f:
             self.source = f.read()
 
     def tearDown(self):
-        watchdog.at_boot = self.saved
+        watchdog.at_boot, flashfs.at_boot = self.saved
 
     def _run(self):
         printed = []
@@ -155,6 +158,7 @@ class BootFile(unittest.TestCase):
         watchdog.at_boot = lambda: calls.append(1)
         self.assertEqual(self._run(), [])
         self.assertEqual(calls, [1])
+        self.assertEqual(self.remounts, [1])
 
     def test_failure_printed_not_raised(self):
         def fail():
@@ -162,3 +166,15 @@ class BootFile(unittest.TestCase):
 
         watchdog.at_boot = fail
         self.assertEqual(self._run(), [("SILY boot.py:", repr(OSError(5)))])
+        self.assertEqual(self.remounts, [1])
+
+    def test_remount_failure_printed_not_raised(self):
+        calls = []
+
+        def fail():
+            raise OSError(19)
+
+        watchdog.at_boot = lambda: calls.append(1)
+        flashfs.at_boot = fail
+        self.assertEqual(self._run(), [("SILY boot.py:", repr(OSError(19)))])
+        self.assertEqual(calls, [1])

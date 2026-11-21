@@ -19,6 +19,8 @@ The previous Arduino version (v0.1.0) is on branch `arduino` and tag
   - `main.py` — entry point run at boot: starts the application;
   - `boot.py` — run at every boot and soft reset, before `main.py`: after
     a soft reset, feeds the hardware watchdog again (`sily/watchdog.py`);
+    remounts the flash file system with options that bound its stalls
+    (`sily/flashfs.py`);
   - `sily/` — the application (below), the bench console (`sily/bench.py`)
     and the per-box hardware check (`sily/boxcheck.py`, `make box-check`):
     - `app.py` — boot decision, safe mode, the application's tasks, Ctrl-C
@@ -33,6 +35,10 @@ The previous Arduino version (v0.1.0) is on branch `arduino` and tag
       `board/`);
     - `watchdog.py` — the hardware watchdog: armed and fed by the
       application, fed by a hardware timer once it stops (*Application*);
+    - `flashfs.py` — the littlefs mount options (1 KB reads, a lookahead
+      over the whole partition, no time stamps): the file system's
+      maintenance in 0.2 s instead of up to 2.5 s
+      (`docs/measurements.md`);
     - `radio.py` — binding of the SX1262 adapter to the mesh radio;
     - `journal.py` — the field journal: JSON lines in size-bounded
       segments, sync policy, read-back (also on CPython);
