@@ -773,7 +773,7 @@ per frame (`CAPTURE_HEAP`, default 256M: some 50 000 frames) and about
 
 ## Field analysis
 
-`make field JOURNALS="..." [NETWORK=...] [FROM=... TO=...] [OUT=...]`
+`make field JOURNALS="..." [NETWORK=...] [MARKS=...] [FROM=... TO=...] [OUT=...]`
 (`tools/field.py`, CPython 3) sets the journals of several boxes, each
 read back by `make journal` (`OUT/journal`), on one clock and writes
 them as one trace in the format of `sim/trace.py`, `OUT/field.jsonl`
@@ -783,10 +783,11 @@ places it: a node's by the gateway's clock offsets when it has some,
 else by its own anchors, the gateway's by its anchors (*Application*,
 the field journal). Left out and counted: a boot in safe mode, of
 another network (a key fingerprint other than the gateway's), without
-anchor nor offsets, or wholly outside `FROM`/`TO` (UTC,
-`2026-11-24T19:30:00Z`: the earlier tests a journal still holds). Time 0
-is the earliest placed line, floored to the second; its UTC is the
-header's `utc0`. `NETWORK`, the network file, gives the profile of the
+anchor nor offsets, or wholly outside `FROM`/`TO` (the earlier tests a
+journal still holds; times in ISO 8601 with their zone, `Z` for UTC or
+the local offset: `2026-11-24T19:30:00Z`, `2026-11-24T20:30:00+01:00`).
+Time 0 is the earliest placed line, floored to the second; its UTC is
+the header's `utc0`. `NETWORK`, the network file, gives the profile of the
 header's radio figures (default EU 869.525 MHz).
 
 What the trace holds: each boot (reset cause, version, build) and its
@@ -804,9 +805,56 @@ journal does not tell: the frames themselves, receptions, carrier
 sense, backoffs, submissions and deliveries (the viewer's messages
 panel stays empty; a `make sniff` capture shows the frames).
 
+Marks: what the operator noted during the test, from the phone's clock,
+in `MARKS`, a file of one `UTC LABEL` per line (blank lines and lines
+starting with `#` skipped; `tools/field.py --mark UTC=LABEL` adds one
+on the command line):
+
+```
+# rehearsal, the phone's time
+2026-11-24T20:05:00+01:00 phase diamond
+2026-11-24T20:31:05+01:00 off 1
+2026-11-24T20:31:30+01:00 leaf moved
+2026-11-24T20:41:10+01:00 on 1
+2026-11-24T20:46:00+01:00 phase end
+```
+
+`off ADDRESS` (a box switched off), `on ADDRESS` (back on), `phase NAME`
+(a phase starts, until the next one or the trace's end) or free text.
+Each goes into the trace as a scenario event (`mark`, and `switch-off`
+for `off`) and into the figures.
+
 `OUT/field.md`, also printed, reports the trace's span and records,
-per box the boots placed and left out per reason, the lines placed and
-skipped, and the clocks' section of `tools/survey.py --clocks`.
+then, each section stating the resolution of its times (an event's poll,
+once a second; the minute records' period R):
+
+- the inputs: per box the boots placed and left out per reason, the
+  lines placed and skipped; the marks;
+- formation and joins: T0, the gateway's first boot record; per node
+  boot, the time from T0 (or its later boot) to its first attachment and
+  to its first grounded state, and its hops then; the network's
+  formation, the last join among the nodes up at T0; the hops of each
+  node at the end of each phase (the parent chain of the boxes' states,
+  a box without journal by the gateway's last presence report of it;
+  `≥k` when the chain breaks: a box on it detached, down or unknown). A
+  `phase` mark at the test's end closes the last phase measured;
+- gateway restarts: per later gateway boot, short, or long after a
+  power-on (unplugged), its version before and after; per node, attached
+  or not at the return, the interval in which it settled (attached,
+  grounded and on the new version: its first minute record so, after
+  the previous one), in s and in presence periods P against the
+  simulator's worst (`RootReboot`: 2.2 P after a short restart, 5.4 P
+  after a long one), its first test message counted by the gateway, its
+  test messages failed around the return and its detaches just after;
+- switch-offs of nodes: at an `off` mark (noting the box's journal when
+  it goes on after the mark), else inferred for a boot without end line
+  (from the later of its last line and the start of the last minute
+  record window in which another box counted its frames, to one sending
+  period after that window); per child of the box then, the times to
+  leave it, to be attached and grounded elsewhere, its new parent and its
+  test messages failed on the way; the gateway's late and silent alarms
+  for the box (2.5 P and 4.5 P after its last presence received);
+- the clocks' section of `tools/survey.py --clocks`.
 
 ## Bench
 

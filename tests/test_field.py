@@ -111,11 +111,15 @@ class Constants(unittest.TestCase):
         # imports it) needs the AES of the unix port, which CPython lacks.
         try:
             from mesh import link
+            from sily import nodes
             from sim import trace
         except ImportError:
             self.skipTest("mesh.link needs the unix port's AES")
         self.assertEqual(field.FORMAT, trace.FORMAT)
         self.assertEqual(field.PRESENCE_FRAME, link.PRESENCE_FRAME)
+        self.assertEqual(
+            (field.OK_HALVES, field.LATE_HALVES), (nodes.OK_HALVES, nodes.LATE_HALVES)
+        )
 
 
 class Placement(unittest.TestCase):
@@ -662,7 +666,7 @@ class Report(unittest.TestCase):
         f = field.build(boards)
         lines = field.report(f, "out/field.jsonl")
         self.assertEqual(
-            lines[: lines.index("## Clocks")],
+            lines[: lines.index("## Marks")],
             [
                 "# Field analysis",
                 "",
@@ -767,8 +771,8 @@ class CommandLine(unittest.TestCase):
             (["--fast", CLI_NODE], "unknown option --fast"),
             ([CLI_NODE, "--out"], "--out without value"),
             (
-                ["--from", "2026-11-18T11:00:00+01:00", CLI_NODE],
-                "time 2026-11-18T11:00:00+01:00: not in UTC (Z)",
+                ["--from", "2026-11-18T11:00:00", CLI_NODE],
+                "time 2026-11-18T11:00:00: no zone (Z or +hh:mm)",
             ),
             (
                 ["--from", "2026-11-18T11:00:00Z", "--to", "2026-11-18T10:00:00Z", CLI_NODE],

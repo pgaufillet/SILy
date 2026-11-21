@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Field analysis: the journals of several boxes as one trace, and a report.
 
-    tools/field.py [--network NETWORK] [--from UTC] [--to UTC] [--out DIR] JOURNAL_DIR...
+    tools/field.py [--network NETWORK] [--mark UTC=LABEL]... [--marks FILE]
+        [--from UTC] [--to UTC] [--out DIR] JOURNAL_DIR...
 
 Runs on CPython 3 and on the MicroPython unix port: nothing of
 ``mesh.link``, ``sim`` or ``tools/capture.py`` is imported (their AES is
@@ -13,9 +14,17 @@ MicroPython's). Inputs:
 - NETWORK: the network file ``make configure`` takes (``tools/box.py``),
   read for its ``profile`` alone (default 1, EU 869.525 MHz, as
   ``sily.config``): the radio figures of the trace's header.
-- ``--from``, ``--to``: UTC as ``YYYY-MM-DDThh:mm:ss[.fff]Z``; the boots
-  wholly before ``--from`` or wholly after ``--to`` are left out (the
-  earlier tests a journal still holds), the others kept whole.
+- UTC, here and below: ISO 8601 with its zone, ``YYYY-MM-DDThh:mm:ss[.fff]``
+  then ``Z`` or the local time's offset ``+hh:mm`` / ``-hh:mm``
+  (`parse_time`: a phone and a notebook show local time).
+- ``--from``, ``--to``: the boots wholly before ``--from`` or wholly after
+  ``--to`` are left out (the earlier tests a journal still holds), the
+  others kept whole.
+- Marks (`mark`), what the operator noted: ``--mark UTC=LABEL``
+  (repeatable) and ``--marks FILE``, one ``UTC LABEL`` per line (the time,
+  blanks, the label; blank lines and lines starting with ``#`` skipped).
+  A label is ``off ADDRESS`` (the box switched off), ``on ADDRESS`` (back
+  on), ``phase NAME`` (a phase of the test starts) or free text.
 
 Clocks: each boot is placed by the clocks of ``tools/survey.py``
 (`survey.boot_clock`: a node's boot by the gateway's clock offsets when it
@@ -76,6 +85,10 @@ whose docstring lists the fields a field trace adds) opens in
   that (their times unknown: the box may have been up). Before a box's
   first placed boot, when another box has an earlier line, ``down``
   "unplaced" from time 0;
+- ``scn`` at each mark within the trace's span: ``what`` "mark", ``arg``
+  its label; after an ``off`` mark, ``what`` "switch-off", ``arg`` the
+  address (``sim/trace.py`` lists the simulator's ``what``, "mark" is a
+  field trace's own);
 - ``eof``: ``stats`` per box: [frames sent, 0, 0, frames received, 0, 0,
   0, 0, senses, busy] of the last minute record of each placed boot,
   summed.
@@ -87,12 +100,57 @@ record's when it was built, at the end of the window it covers (its
 counters' increase over that window), an event's at its poll.
 
 Report (``OUT/field.md``, also printed, `report`): the trace's span and
-records, then its sections (`SECTIONS`): the inputs (per box, the boots
-placed and left out per reason, the lines placed and the journal lines
-skipped, truncated or malformed, ``sily.journal.read``) and the clocks
-(``tools/survey.py``, `survey.clock_lines`). OUT: ``--out``, default
-``build/field``, created when missing. Exit status 1 when an input is
-wrong or no boot is placed (no trace then), 2 on a usage error.
+records, then its sections (`SECTIONS`), each stating the resolution of
+its times (an event's poll, once a second; R, the minute records' period,
+their median spacing):
+
+- inputs: per box, the boots placed and left out per reason, the lines
+  placed and the journal lines skipped (truncated or malformed,
+  ``sily.journal.read``);
+- marks: each with its UTC and trace time; one outside the trace's span
+  is not in the trace;
+- formation and joins (`formation`): T0, the gateway's first placed boot
+  record; per node boot up at or after T0, the time from the later of T0
+  and its boot record to its first attachment and to its first grounded
+  state, its hops then; the network's formation, the last of these among
+  the nodes up at T0; each node's hops at the end of each phase (from a
+  ``phase`` mark to the next one, the last to the trace's last line).
+  Hops (`hops`) follow the parent chain of the boxes' states (`states`)
+  at that time, a box without journal by the parent of the gateway's last
+  presence report of it; "≥k" when the chain breaks (a box on it
+  detached, not placed then or unknown, or a loop);
+- gateway restarts (`restarts`): per later placed boot record of the
+  gateway (its return, T_back), short, or long when its reset cause is a
+  power-on (unplugged: the RTC lost, the nodes past their silence limit
+  when it lasts); the gateway's version before and after (of its minute
+  records with a sequence); per node: attached at T_back; settled as the
+  simulator's ``RootReboot`` defines it (attached, grounded and on the
+  gateway's new version: its first minute record so, after the previous
+  one) in s and in P, the gateway's presence period, against
+  `SHORT_BOUND` or `LONG_BOUND` P (the worst over 500 simulated seeds);
+  the first minute record of the gateway's new boot counting a test
+  message of it received; its test messages failed from 2 P before to
+  7 P after T_back; its detaches in the 2 P after;
+- switch-offs (`switch_offs`) of nodes (a gateway's are its restarts): an
+  ``off`` mark (noting the box's lines after it, if any), else a placed
+  boot without end line. T_off: the mark;
+  else from the later of the boot's last line and the start of the last
+  minute record window of another box whose neighbour row counted more
+  frames of it, to that window's end plus one sending period (the
+  presence period, or its mean interval of test messages when shorter;
+  no upper end when the last line is later). Per child (a node whose
+  parent it was at T_off): the times from T_off to leaving it, to being
+  attached and grounded elsewhere, the new parent, its test messages
+  failed until 2 P after it is grounded elsewhere (a failure is reported
+  after the hold), else until the box is back (its next boot or ``on``
+  mark) or the trace's end; the gateway's alarms for the box, late and
+  silent (``sily.nodes``: 2.5 P and 4.5 P after its last presence
+  received);
+- clocks (``tools/survey.py``, `survey.clock_lines`).
+
+OUT: ``--out``, default ``build/field``, created when missing. Exit
+status 1 when an input is wrong or no boot is placed (no trace then), 2
+on a usage error.
 """
 
 import json
@@ -111,10 +169,13 @@ sys.path.insert(0, _ROOT)
 from mesh import profile as profiles  # noqa: E402
 from mesh.airtime import time_on_air_ms  # noqa: E402
 from mesh.frame import RANK_INFINITE  # noqa: E402
-from sily import record, utc  # noqa: E402
+from sily import record, traffic, utc  # noqa: E402
 from tools import survey  # noqa: E402
 
-USAGE = "usage: field.py [--network NETWORK] [--from UTC] [--to UTC] [--out DIR] JOURNAL_DIR..."
+USAGE = (
+    "usage: field.py [--network NETWORK] [--mark UTC=LABEL]... [--marks FILE]"
+    " [--from UTC] [--to UTC] [--out DIR] JOURNAL_DIR..."
+)
 OUT = "build/field"
 # sim.trace.FORMAT and mesh.link.PRESENCE_FRAME (bytes of a presence frame),
 # not imported: mesh.link needs the AES CPython lacks (tests/test_field.py
@@ -131,6 +192,9 @@ D_IN = record.NEIGHBOUR_FIELDS.index("d_in")
 RSSI = record.NEIGHBOUR_FIELDS.index("rssi")
 RSSI_MEAN = record.NEIGHBOUR_FIELDS.index("rssi_mean")
 SNR_MEAN = record.NEIGHBOUR_FIELDS.index("snr_mean")
+FRAMES = record.NEIGHBOUR_FIELDS.index("frames")
+# Column of a node's row at the gateway (``sily.traffic.FIELDS``).
+RECEIVED = traffic.FIELDS.index("received")
 
 # Counters of the minute record: (piece, ((key, name in the trace), ...)).
 COUNTERS = (
@@ -146,6 +210,22 @@ COUNTERS = (
     ("radio", tuple([(key, "radio_" + name) for key, name in record.RADIO])),
 )
 DETACHED = (RANK_INFINITE, None, None, (), False)  # state: r, v, p, ps, at
+# The gateway's alarms (``sily.nodes``, not imported: it needs the AES CPython
+# lacks; tests/test_field.py checks them): a box late beyond OK_HALVES half
+# presence periods without presence, silent beyond LATE_HALVES.
+OK_HALVES = 5
+LATE_HALVES = 9
+# Settling after a gateway restart (presence periods), the worst of the
+# simulator's RootReboot over 500 seeds: a short restart, a long one.
+SHORT_BOUND = 2.2
+LONG_BOUND = 5.4
+# Windows around a restart and a switch-off (presence periods): failures
+# from FAILS_BEFORE before to FAILS_AFTER after the return, detaches in the
+# DETACHES_AFTER after it; a failure is reported after the HOLD.
+FAILS_BEFORE = 2
+FAILS_AFTER = 7
+DETACHES_AFTER = 2
+HOLD = 2
 
 
 # --- Placement ---------------------------------------------------------------------------
@@ -469,29 +549,41 @@ class Field:
     """The journals of boxes as one trace (`build`).
 
     ``boards``: `survey.load_boards`; ``boots``, ``counts``: `place`;
-    ``utc0``: UTC (ms since the Unix epoch) of time 0, ``last``: of the
-    last placed line, both None when no boot is placed; ``records``: the
-    trace, ``hdr`` first (``i`` 0), then by time (``i`` 1, 2...), ``eof``
-    last; empty when no boot is placed.
+    ``marks``: `mark` by time; ``utc0``: UTC (ms since the Unix epoch) of
+    time 0, ``last``: of the last placed line, both None when no boot is
+    placed; ``records``: the trace, ``hdr`` first (``i`` 0), then by time
+    (``i`` 1, 2...), ``eof`` last; empty when no boot is placed. For the
+    figures: ``states`` {address: `states`}, ``reports`` [(UTC, origin,
+    parent)] of the gateway's presence reports, ``period`` P (ms, the
+    ``presence_s`` of the gateway's first placed boot record, else of
+    another box's; None without one), ``minute`` R (ms, the median spacing
+    of the minute records; None without two).
     """
 
-    def __init__(self, boards, boots, counts):
+    def __init__(self, boards, boots, counts, marks=()):
         self.boards = boards
         self.boots = boots
         self.counts = counts
+        self.marks = list(marks)
         self.utc0 = None
         self.last = None
         self.records = []
+        self.states = {}
+        self.reports = []
+        self.period = None
+        self.minute = None
 
 
-def build(boards, profile=None, start=None, stop=None):
+def build(boards, profile=None, start=None, stop=None, marks=()):
     """Return the `Field` of boards ({address: `survey.board`}) under the
     regional profile (a ``mesh.profile.Profile``, default EU 869), the boots
-    outside [start, stop] (UTC ms, None: unbounded) left out."""
+    outside [start, stop] (UTC ms, None: unbounded) left out; marks: `mark`."""
     if profile is None:
         profile = profiles.get(profiles.EU_869)
     boots, counts = place(boards, start, stop)
-    field = Field(boards, boots, counts)
+    order = sorted(range(len(marks)), key=lambda k: (marks[k]["utc"], k))
+    field = Field(boards, boots, counts, [marks[k] for k in order])
+    _figures(field)
     firsts = [b[0]["lines"][0][0] for b in boots.values() if b]
     if not firsts:
         return field
@@ -506,6 +598,17 @@ def build(boards, profile=None, start=None, stop=None):
         recs, stats[str(n)] = box_records(n, boots[n], field.utc0, earliest, field.last)
         for seq in range(len(recs)):
             keyed.append(((recs[seq]["t"], rank, seq), recs[seq]))
+    seq = 0
+    for m in field.marks:  # after the boxes' records of the same time
+        if field.utc0 <= m["utc"] <= field.last:
+            t = m["utc"] - field.utc0
+            keyed.append(
+                ((t, len(addresses), seq), {"k": "scn", "t": t, "what": "mark", "arg": m["label"]})
+            )
+            if m["kind"] == "off":
+                rec = {"k": "scn", "t": t, "what": "switch-off", "arg": m["arg"]}
+                keyed.append(((t, len(addresses), seq + 1), rec))
+            seq += 2
     keyed.sort(key=lambda item: item[0])  # explicit key: MicroPython's sort is not stable
     records = [header(boards, boots, profile, field.utc0)]
     for _, rec in keyed:
@@ -524,6 +627,401 @@ def write_trace(records, out):
         head = '{"k":"%s","i":%d,"t":%s' % (rec.pop("k"), rec.pop("i"), json.dumps(rec.pop("t")))
         rest = json.dumps(rec, separators=(",", ":"))
         out.write(head + ("," + rest[1:] if len(rest) > 2 else "}") + "\n")
+
+
+# --- Marks -------------------------------------------------------------------------------
+
+TIME_FORM = "YYYY-MM-DDThh:mm:ss[.fff] then Z or +hh:mm"
+LABELS = ("off", "on", "phase")
+
+
+def parse_time(text):
+    """Return the ms since the Unix epoch of ``YYYY-MM-DDThh:mm:ss[.fff]``
+    then its zone: ``Z`` (UTC) or ``+hh:mm`` / ``-hh:mm`` (a local time
+    ahead of or behind UTC by that); ValueError otherwise."""
+    offset = 0
+    if text.endswith("Z"):
+        local = text[:-1]
+    elif len(text) > 6 and text[-6] in "+-" and text[-3] == ":":
+        h, m = text[-5:-3], text[-2:]
+        if not (h.isdigit() and m.isdigit() and int(h) < 24 and int(m) < 60):
+            raise ValueError("time %s: not %s" % (text, TIME_FORM))
+        offset = (int(h) * 60 + int(m)) * 60000
+        if text[-6] == "-":
+            offset = -offset
+        local = text[:-6]
+    else:
+        raise ValueError("time %s: no zone (Z or +hh:mm)" % text)
+    try:
+        ms = survey.parse_time(local + "Z")
+    except ValueError:
+        raise ValueError("time %s: not %s" % (text, TIME_FORM)) from None
+    return ms - offset
+
+
+def mark(ms, label):
+    """Return the mark of label at UTC ms: {``utc``, ``label``, ``kind``,
+    ``arg``}, kind "off" or "on" (arg the address), "phase" (arg its name)
+    or None (free text); ValueError when malformed."""
+    label = label.strip()
+    words = label.split()
+    if not words:
+        raise ValueError("mark without label")
+    kind = words[0] if words[0] in LABELS else None
+    arg = None
+    if kind == "phase":
+        if len(words) < 2:
+            raise ValueError("mark %s: phase without name" % label)
+        arg = label[len(words[0]) :].strip()
+    elif kind is not None:
+        if len(words) != 2 or not words[1].isdigit():
+            raise ValueError("mark %s: not %s ADDRESS" % (label, kind))
+        arg = int(words[1])
+    return {"utc": ms, "label": label, "kind": kind, "arg": arg}
+
+
+def parse_mark(text):
+    """Return the mark of ``UTC=LABEL`` (``--mark``); ValueError when malformed."""
+    when, sep, label = text.partition("=")
+    if not sep:
+        raise ValueError("mark %s: not UTC=LABEL" % text)
+    return mark(parse_time(when), label)
+
+
+def read_marks(path):
+    """Return the marks of file path, one ``UTC LABEL`` per line (blank
+    lines and lines starting with ``#`` skipped); ValueError naming the
+    file and line of a malformed one."""
+    try:
+        with open(path) as f:
+            text = f.read()
+    except OSError:
+        raise ValueError("%s: cannot read" % path) from None
+    out = []
+    lines = text.split("\n")
+    for k in range(len(lines)):
+        line = lines[k].strip()
+        if not line or line.startswith("#"):
+            continue
+        words = line.split(None, 1)
+        try:
+            if len(words) < 2 or "=" in words[0]:  # not --mark's UTC=LABEL
+                raise ValueError("not UTC LABEL")
+            out.append(mark(parse_time(words[0]), words[1]))
+        except ValueError as e:
+            raise ValueError("%s line %d: %s" % (path, k + 1, e)) from None
+    return out
+
+
+# --- Figures -----------------------------------------------------------------------------
+
+
+def states(boots):
+    """Return the states of a box's placed boots: [(UTC, (attached, parent,
+    grounded))] at each change, (UTC, None) at each boot's last line (down
+    or not placed after it). Attached and parent as the trace's ``st``
+    (`_event`, `_head`); grounded from the ``grounded`` and ``ungrounded``
+    events and the minute records' ``gnd``, never while detached."""
+    out = []
+    for boot in boots:
+        s = DETACHED
+        grounded = False
+        last = None
+        for ms, r in boot["lines"]:
+            kind = r["k"]
+            if kind == "boot":
+                s = DETACHED
+                grounded = False
+            elif kind == "ev" and r.get("e") in ("grounded", "ungrounded"):
+                grounded = r["e"] == "grounded"
+            elif kind == "ev":
+                new = _event(s, r)
+                if new is not None:
+                    s = new
+            elif kind == "min":
+                s = _head(s, r)
+                if "gnd" in r:
+                    grounded = bool(r["gnd"])
+            grounded = grounded and s[4]
+            now = (s[4], s[2], grounded)
+            if now != last:
+                out.append((ms, now))
+                last = now
+        out.append((boot["lines"][-1][0], None))
+    return out
+
+
+def _figures(field):
+    # The states, reports, period and minute of field (`Field`).
+    gaps = []
+    others = [a for a in sorted(field.boots) if a != survey.GATEWAY]
+    order = ([survey.GATEWAY] if survey.GATEWAY in field.boots else []) + others
+    for address in order:
+        field.states[address] = states(field.boots[address])
+        for boot in field.boots[address]:
+            first_line = boot["lines"][0][1]
+            if field.period is None and not boot["cut"] and first_line.get("presence_s"):
+                field.period = first_line["presence_s"] * 1000
+            before = None
+            for ms, r in boot["lines"]:
+                if r["k"] == "min":
+                    if before is not None:
+                        gaps.append(r["t"] - before)
+                    before = r["t"]
+                elif r["k"] == "rp" and address == survey.GATEWAY:
+                    field.reports.append((ms, r.get("o"), r.get("par")))
+    if gaps:
+        gaps.sort()
+        field.minute = gaps[len(gaps) // 2]
+
+
+def state_at(box_states, ms):
+    """Return the state (`states`) in effect at UTC ms, None before the
+    first or after a boot's last line."""
+    found = None
+    for at, s in box_states:
+        if at > ms:
+            break
+        found = s
+    return found
+
+
+def first(box_states, start, test):
+    """Return the UTC of the first time at or after start when the state
+    (`states`) passes test(state), start when the state then does; None
+    when the box is down at start or goes down first."""
+    k = 0
+    while k < len(box_states) and box_states[k][0] <= start:
+        k += 1
+    if k:
+        s = box_states[k - 1][1]
+        if s is None:
+            return None
+        if test(s):
+            return start
+    for at, s in box_states[k:]:
+        if s is None:
+            return None
+        if test(s):
+            return at
+    return None
+
+
+def parent_at(field, address, ms):
+    """Return (known, parent) of address at UTC ms: by its states when it
+    has a journal (parent None: detached; not known: not placed then),
+    else by the gateway's last presence report of it at or before ms."""
+    if address in field.boards:
+        s = state_at(field.states.get(address, ()), ms)
+        if s is None:
+            return False, None
+        return True, (s[1] if s[0] else None)
+    found = (False, None)
+    for at, origin, parent in field.reports:
+        if at > ms:
+            break
+        if origin == address:
+            found = (True, parent)
+    return found
+
+
+def hops(field, address, ms):
+    """Return the hops of node address to the gateway at UTC ms along the
+    parent chain (`parent_at`) as text: "k"; "≥k" when the chain breaks (a
+    box on it detached, not placed then or unknown, or a loop); "detached",
+    or "-" when address is not placed then."""
+    known, parent = parent_at(field, address, ms)
+    if not known:
+        return "-"
+    if parent is None:
+        return "detached"
+    k = 1
+    seen = {address: True}
+    while parent != survey.GATEWAY:
+        if parent in seen:
+            return "≥%d" % (k + 1)
+        seen[parent] = True
+        known, parent = parent_at(field, parent, ms)
+        if not known or parent is None:
+            return "≥%d" % (k + 1)
+        k += 1
+    return "%d" % k
+
+
+def _lines(field, address, lo, hi):
+    # The placed lines [UTC, record] of a box within [lo, hi].
+    out = []
+    for boot in field.boots.get(address, ()):
+        for line in boot["lines"]:
+            if lo <= line[0] <= hi:
+                out.append(line)
+    return out
+
+
+def _count(field, address, event, lo, hi, port=None):
+    # The ``ev`` lines of event of a box within [lo, hi] (of port, when given).
+    n = 0
+    for _, r in _lines(field, address, lo, hi):
+        if r["k"] == "ev" and r.get("e") == event and (port is None or r.get("port") == port):
+            n += 1
+    return n
+
+
+def _unversioned(r):
+    # Whether minute record r has no version yet (``seq`` null, `_head`).
+    return "seq" in r and r["seq"] is None
+
+
+def _version(boot, last=False):
+    # The DODAG version of the gateway's boot: of its minute records with a
+    # version, the first (the last when last); None without one.
+    found = None
+    for _, r in boot["lines"]:
+        if r["k"] == "min" and r.get("ver") is not None and not _unversioned(r):
+            found = r["ver"]
+            if not last:
+                break
+    return found
+
+
+def settled(boots, back, stop, version):
+    """Return (after, at) in UTC of a node's settling after the gateway's
+    return at back: its first minute record from back on (up to stop, None:
+    no bound) attached, grounded and on version (attached, it has a
+    sequence), the previous minute or boot record of its boot (back when
+    earlier); None when none."""
+    for boot in boots:
+        before = None
+        for ms, r in boot["lines"]:
+            if r["k"] not in ("min", "boot"):
+                continue
+            if stop is not None and ms > stop:
+                return None
+            ok = r.get("att") and r.get("gnd") and r.get("ver") == version
+            if r["k"] == "min" and ms >= back and ok:
+                return (back if before is None or before < back else before), ms
+            before = ms
+    return None
+
+
+def delivered(boot, node):
+    """Return (after, at) in UTC of the gateway's first minute record of
+    boot whose row of node counts a test message received, the previous one
+    (or the boot's first line) after; None when none."""
+    before = boot["lines"][0][0]
+    for ms, r in boot["lines"]:
+        if r["k"] != "min":
+            continue
+        tt = r.get("tt")
+        for row in (tt.get("o") if isinstance(tt, dict) else None) or ():
+            if row[0] == node and (row[RECEIVED] or 0) > 0:
+                return before, ms
+        before = ms
+    return None
+
+
+def _heard(field, address, start, stop):
+    # (start, end) UTC of the last minute record window of another box whose
+    # neighbour row of address counted more frames, ending within [start,
+    # stop) (stop None: no bound); None when none did.
+    found = None
+    for other in sorted(field.boots):
+        if other == address:
+            continue
+        for boot in field.boots[other]:
+            before = None if boot["cut"] else boot["lines"][0][0]
+            frames = 0
+            for ms, r in boot["lines"]:
+                if r["k"] != "min":
+                    continue
+                for row in r.get("nb") or ():
+                    if row[0] == address and len(row) > FRAMES:
+                        now = row[FRAMES] or 0
+                        late = ms >= start and (stop is None or ms < stop)
+                        if before is not None and now > frames and late:
+                            if found is None or ms > found[1]:
+                                found = (before, ms)
+                        frames = now
+                before = ms
+    return found
+
+
+def _sending(boot, period):
+    # The node's sending period over boot (ms): the shorter of period and the
+    # mean interval of its test messages (its minute records' ``tt``); None
+    # when neither is known.
+    ends = []
+    for ms, r in boot["lines"]:
+        tt = r.get("tt") if r["k"] == "min" else None
+        if isinstance(tt, dict) and tt.get("n"):
+            ends = [ends[0] if ends else (ms, tt["n"]), (ms, tt["n"])]
+    if ends and ends[1][1] > ends[0][1]:
+        mean = (ends[1][0] - ends[0][0]) // (ends[1][1] - ends[0][1])
+        if period is None or mean < period:
+            return mean
+    return period
+
+
+def offs(field):
+    """Return the switch-offs of nodes, by time: [{``n`` the address,
+    ``lo``, ``hi`` (UTC bounds of T_off, hi None: no upper bound), ``how``
+    ("mark", else the boot's end, `place`), ``last`` (the last line of its
+    boot, of a mark the box's boot up then; None without one)}] (module
+    documentation)."""
+    found = {}  # (address, boot index or -1 - mark index) -> switch-off
+    for address in sorted(field.boots):
+        boots = field.boots[address]
+        for k in range(len(boots) if address != survey.GATEWAY else 0):
+            if boots[k]["end"] is not None:
+                continue
+            boot = boots[k]
+            last = boot["lines"][-1][0]
+            stop = boots[k + 1]["lines"][0][0] if k + 1 < len(boots) else None
+            lo, hi = last, None
+            window = _heard(field, address, boot["lines"][0][0], stop)
+            period = _sending(boot, field.period)
+            if window is not None:
+                lo = max(last, window[0])
+                if period is not None and window[1] + period >= lo:
+                    hi = window[1] + period
+            found[(address, k)] = {"n": address, "lo": lo, "hi": hi, "how": boot["how"]}
+            found[(address, k)]["last"] = last
+    for j in range(len(field.marks)):
+        m = field.marks[j]
+        if m["kind"] != "off" or m["arg"] == survey.GATEWAY:
+            continue
+        boots = field.boots.get(m["arg"], ())
+        current = -1  # the box's boot up at the mark: the last one started by then
+        for k in range(len(boots)):
+            if boots[k]["lines"][0][0] <= m["utc"]:
+                current = k
+        key = (m["arg"], current) if (m["arg"], current) in found else (m["arg"], -1 - j)
+        last = boots[current]["lines"][-1][0] if current >= 0 else None
+        found[key] = {"n": m["arg"], "lo": m["utc"], "hi": m["utc"], "how": "mark", "last": last}
+    keys = sorted(found, key=lambda key: (found[key]["lo"], key))
+    return [found[key] for key in keys]
+
+
+def _back(field, address, after):
+    # UTC of the box's return after a switch-off at after: its next placed
+    # boot or ``on`` mark, the earlier; None without one.
+    times = [b["lines"][0][0] for b in field.boots.get(address, ()) if b["lines"][0][0] > after]
+    for m in field.marks:
+        if m["kind"] == "on" and m["arg"] == address and m["utc"] > after:
+            times.append(m["utc"])
+    return min(times) if times else None
+
+
+def _last_presence(field, address, before):
+    # UTC of the gateway's last presence report of address up to before
+    # (None: no bound), None without one.
+    found = None
+    for at, origin, _ in field.reports:
+        if before is not None and at > before:
+            break
+        if origin == address:
+            found = at
+    return found
 
 
 # --- Report ------------------------------------------------------------------------------
@@ -565,8 +1063,296 @@ def clocks(field):
     return survey.clock_lines(field.boards)
 
 
-# Sections of the report, in order: (title, function(`Field`) -> lines).
-SECTIONS = (("Inputs", inputs), ("Clocks", clocks))
+def _clock(ms):
+    # hh:mm:ss of UTC ms.
+    return utc.text(ms)[11:19]
+
+
+def _when(field, ms):
+    return "%s (t %.1f s)" % (_clock(ms), (ms - field.utc0) / 1000)
+
+
+def _seconds(ms):
+    return ("%d s" % (ms // 1000)) if ms % 1000 == 0 else ("%.1f s" % (ms / 1000))
+
+
+def _interval(lo, hi, unit=1000):
+    # The interval [lo, hi] (ms) in s (unit 1000) or in P (unit the period):
+    # "a to b", "a" when both read the same.
+    a = "%.1f" % (lo / unit)
+    b = "%.1f" % (hi / unit)
+    return a if a == b else a + " to " + b
+
+
+def _after(ms, base):
+    return "-" if ms is None else "%.1f" % ((ms - base) / 1000)
+
+
+def _since(ms, lo, hi):
+    # The time from a switch-off within [lo, hi] (hi None: no upper bound) to ms.
+    if ms is None:
+        return "-"
+    if hi is None:
+        return "≤ %.1f" % ((ms - lo) / 1000)
+    return _interval(ms - hi, ms - lo)
+
+
+def _resolution(field):
+    r = "R unknown" if field.minute is None else "R = " + _seconds(field.minute)
+    p = "P unknown" if field.period is None else "P = " + _seconds(field.period)
+    return (
+        "Times: events polled once a second, minute records every R (%s, their median"
+        " spacing); %s, the gateway's presence period." % (r, p)
+    )
+
+
+def mark_lines(field):
+    """Return the lines of the marks' section: each mark's UTC, trace time
+    ("outside" the trace's span: not in the trace) and label."""
+    if not field.marks:
+        return ["No marks."]
+    lines = ["| UTC | t (s) | label |", "|---|---|---|"]
+    for m in field.marks:
+        t = "outside"
+        if field.utc0 is not None and field.utc0 <= m["utc"] <= field.last:
+            t = "%.1f" % ((m["utc"] - field.utc0) / 1000)
+        lines.append("| %s | %s | %s |" % (utc.text(m["utc"]), t, m["label"]))
+    return lines
+
+
+def formation(field):
+    """Return the lines of the formation's section (module documentation)."""
+    gateway = [b for b in field.boots.get(survey.GATEWAY, ()) if not b["cut"]]
+    t0 = gateway[0]["lines"][0][0] if gateway else None
+    lines = [_resolution(field), ""]
+    if t0 is None:
+        lines.append("T0: no boot record of the gateway placed; joins from each node's boot.")
+    else:
+        lines.append("T0: the gateway's first placed boot record, %s." % _when(field, t0))
+    rows = []
+    up = []  # (box, attached, grounded) of the nodes up at T0
+    for address in sorted(field.boots):
+        if address == survey.GATEWAY:
+            continue
+        box_states = field.states[address]
+        for boot in field.boots[address]:
+            start = boot["lines"][0][0]
+            if boot["cut"] or (t0 is not None and boot["lines"][-1][0] < t0):
+                continue
+            base = start if t0 is None else max(t0, start)
+            attached = first(box_states, base, lambda s: s[0])
+            grounded = first(box_states, base, lambda s: s[2])
+            cells = [_label(address, field.boards), boot["b"], _clock(start)]
+            cells += ["T0" if base == t0 else "its boot", _after(attached, base)]
+            cells += [
+                _after(grounded, base),
+                "-" if attached is None else hops(field, address, attached),
+            ]
+            rows.append("| " + " | ".join(["%s" % c for c in cells]) + " |")
+            if t0 is not None and start <= t0:
+                up.append((address, attached, grounded))
+    if t0 is not None and not up:
+        lines.extend(["", "No node up at T0: no network formation."])
+    elif up:
+        names = ", ".join([_label(a, field.boards) for a, _, _ in up])
+        times = []
+        for k in (1, 2):
+            got = [row[k] for row in up]
+            times.append("never" if None in got else "%.1f s" % ((max(got) - t0) / 1000))
+        lines.extend(
+            [
+                "",
+                "Network formation, the last join among the nodes up at T0 (%s): attached %s,"
+                " grounded %s after T0." % (names, times[0], times[1]),
+            ]
+        )
+    if rows:
+        lines.extend(
+            [
+                "",
+                "| box | boot | up (UTC) | from | attached (s) | grounded (s) | hops |",
+                "|---|---|---|---|---|---|---|",
+            ]
+        )
+        lines.extend(rows)
+    phases = [m for m in field.marks if m["kind"] == "phase"]
+    nodes = [a for a in sorted(field.boards) if a != survey.GATEWAY]
+    lines.append("")
+    if not phases or not field.records or not nodes:
+        lines.append("Hops per phase: no phase mark.")
+        return lines
+    lines.append(
+        "Hops at the end of each phase (≥k: the parent chain broken: a box on it detached,"
+        " not placed then or unknown):"
+    )
+    head = "| phase | end (UTC) | " + " | ".join([_label(a, field.boards) for a in nodes]) + " |"
+    lines.extend(["", head, "|" + "---|" * (len(nodes) + 2)])
+    for k in range(len(phases)):
+        end = phases[k + 1]["utc"] if k + 1 < len(phases) else field.last
+        cells = [phases[k]["arg"], _clock(end)] + [hops(field, a, end) for a in nodes]
+        lines.append("| " + " | ".join(cells) + " |")
+    return lines
+
+
+def restarts(field):
+    """Return the lines of the gateway restarts' section (module documentation)."""
+    gateway = field.boots.get(survey.GATEWAY, [])
+    returns = [k for k in range(len(gateway)) if not gateway[k]["cut"]][1:]
+    if not returns:
+        return ["No gateway restart."]
+    lines = [
+        _resolution(field)
+        + " Settled: the node's first minute record attached, grounded and on the"
+        " gateway's new version (the simulator's RootReboot), after its previous one;"
+        " bound %.1f P after a short restart, %.1f P after a long one (reset cause"
+        " power-on), the worst of 500 simulated seeds. Delivered: the gateway's first"
+        " minute record counting a test message of the node, after its previous one."
+        " Test messages failed from %d P before to %d P after the return, detaches in"
+        " the %d P after it."
+        % (SHORT_BOUND, LONG_BOUND, FAILS_BEFORE, FAILS_AFTER, DETACHES_AFTER)
+    ]
+    for k in returns:
+        boot = gateway[k]
+        back = boot["lines"][0][0]
+        record = boot["lines"][0][1]
+        period = record["presence_s"] * 1000 if record.get("presence_s") else field.period
+        long = record.get("reset") == "power"
+        bound = LONG_BOUND if long else SHORT_BOUND
+        stop = gateway[k + 1]["lines"][0][0] if k + 1 < len(gateway) else None
+        new = _version(boot)
+        old = _version(gateway[k - 1], True)
+        lines.extend(
+            [
+                "",
+                "Boot %s of the gateway at %s, reset %s: %s restart; version %s to %s."
+                % (
+                    boot["b"],
+                    _when(field, back),
+                    record.get("reset"),
+                    "long" if long else "short",
+                    "-" if old is None else old,
+                    "-" if new is None else new,
+                ),
+                "",
+                "| box | attached at return | settled (s) | settled (P) | within %.1f P"
+                " | delivered (s) | test messages failed | detaches |" % bound,
+                "|---|---|---|---|---|---|---|---|",
+            ]
+        )
+        for address in sorted(field.boots):
+            if address == survey.GATEWAY or period is None:
+                continue
+            lo = back - FAILS_BEFORE * period
+            hi = back + FAILS_AFTER * period
+            if not _lines(field, address, lo, hi):
+                continue
+            s = state_at(field.states[address], back)
+            cells = [
+                _label(address, field.boards),
+                "-" if s is None else ("yes" if s[0] else "no"),
+            ]
+            got = None if new is None else settled(field.boots[address], back, stop, new)
+            if got is None:
+                cells += ["not seen", "-", "-"]
+            else:
+                a, b = got[0] - back, got[1] - back
+                within = "yes" if b <= bound * period else ("no" if a > bound * period else "?")
+                cells += [_interval(a, b), _interval(a, b, period), within]
+            got = delivered(boot, address)
+            cells.append("-" if got is None else _interval(got[0] - back, got[1] - back))
+            cells.append(_count(field, address, "fail", lo, hi, traffic.PORT))
+            cells.append(_count(field, address, "detach", back, back + DETACHES_AFTER * period))
+            lines.append("| " + " | ".join(["%s" % c for c in cells]) + " |")
+    return lines
+
+
+def switch_offs(field):
+    """Return the lines of the switch-offs' section (module documentation)."""
+    found = offs(field)
+    if not found:
+        return ["No switch-off."]
+    period = field.period
+    lines = [
+        _resolution(field)
+        + " T_off: an off mark, else inferred from the box's last line and the last"
+        ' minute record of another box hearing its frames; times from T_off in s, "a to'
+        ' b" over its interval, "≤ b" without upper end. Alarms: the gateway\'s late and'
+        " silent states of the box, %.1f P and %.1f P after its last presence received."
+        % (OK_HALVES / 2, LATE_HALVES / 2)
+    ]
+    for off in found:
+        x, lo, hi = off["n"], off["lo"], off["hi"]
+        name = _label(x, field.boards) if x in field.boards else "box %s" % x
+        if off["how"] == "mark":
+            head = "%s off at %s (mark" % (name, _when(field, lo))
+            if off["last"] is not None and off["last"] > lo:  # the journal says otherwise
+                head += ", its journal going on to " + _clock(off["last"])
+            head += ")"
+        elif hi is None:
+            head = "%s off after %s (no end line, %s)" % (name, _when(field, lo), off["how"])
+        else:
+            head = "%s off between %s and %s (no end line, %s)" % (
+                name,
+                _when(field, lo),
+                _clock(hi),
+                off["how"],
+            )
+        back = _back(field, x, lo)
+        presence = _last_presence(field, x, back)
+        if presence is None or period is None:
+            head += "; no presence of it received"
+        else:
+            head += "; the gateway's alarms: late %s, silent %s (its last presence %s)" % (
+                _since(presence + OK_HALVES * period // 2, lo, hi),
+                _since(presence + LATE_HALVES * period // 2, lo, hi),
+                _clock(presence),
+            )
+        lines.extend(["", head + "."])
+        rows = []
+        for y in sorted(field.boards):
+            box_states = field.states.get(y, ())
+            s = state_at(box_states, lo)
+            if y in (x, survey.GATEWAY) or s is None or not s[0] or s[1] != x:
+                continue
+            left = first(box_states, lo, lambda st, x=x: not st[0] or st[1] != x)
+            attached = grounded = None
+            if left is not None:
+                attached = first(box_states, left, lambda st, x=x: st[0] and st[1] != x)
+                grounded = first(box_states, left, lambda st, x=x: st[2] and st[1] != x)
+            again = grounded if grounded is not None else attached
+            parent = "-" if again is None else state_at(box_states, again)[1]
+            end = back if back is not None else field.last
+            if grounded is not None and period is not None:
+                end = grounded + HOLD * period
+            cells = [_label(y, field.boards), _since(left, lo, hi), _since(attached, lo, hi)]
+            cells += [_since(grounded, lo, hi), parent]
+            cells.append(_count(field, y, "fail", lo, end, traffic.PORT))
+            rows.append("| " + " | ".join(["%s" % c for c in cells]) + " |")
+        if not rows:
+            lines.extend(["", "No child of it then."])
+            continue
+        lines.extend(
+            [
+                "",
+                "| child | left it (s) | attached elsewhere (s) | grounded elsewhere (s)"
+                " | new parent | test messages failed |",
+                "|---|---|---|---|---|---|",
+            ]
+        )
+        lines.extend(rows)
+    return lines
+
+
+# Sections of the report, in order: (title, function(`Field`) -> lines); the
+# figures' sections between the marks and the clocks.
+SECTIONS = (
+    ("Inputs", inputs),
+    ("Marks", mark_lines),
+    ("Formation and joins", formation),
+    ("Gateway restarts", restarts),
+    ("Switch-offs", switch_offs),
+    ("Clocks", clocks),
+)
 
 
 def report(field, trace=None):
@@ -604,8 +1390,10 @@ def report(field, trace=None):
 
 
 def options(args):
-    """Return (options, journal directories) of the arguments; ValueError on a mistake."""
-    opts = {"--network": None, "--from": None, "--to": None, "--out": OUT}
+    """Return (options, journal directories) of the arguments (``--mark``: a
+    list of `mark`); ValueError on a mistake."""
+    opts = {"--network": None, "--marks": None, "--from": None, "--to": None, "--out": OUT}
+    opts["--mark"] = []
     dirs = []
     i = 0
     while i < len(args):
@@ -616,8 +1404,11 @@ def options(args):
             value = args[i + 1]
             i += 2
             if a in ("--from", "--to"):
-                value = survey.parse_time(value)
-            opts[a] = value
+                value = parse_time(value)
+            if a == "--mark":
+                opts[a].append(parse_mark(value))
+            else:
+                opts[a] = value
             continue
         if a.startswith("--"):
             raise ValueError("unknown option %s" % a)
@@ -675,11 +1466,12 @@ def main(argv, echo=print):
         return 2
     try:
         profile = network_profile(opts["--network"])
+        marks = opts["--mark"] + (read_marks(opts["--marks"]) if opts["--marks"] else [])
         boards = survey.load_boards(dirs)
     except ValueError as e:
         echo("field: %s" % e)
         return 1
-    field = build(boards, profile, opts["--from"], opts["--to"])
+    field = build(boards, profile, opts["--from"], opts["--to"], marks)
     out = opts["--out"]
     trace = out + "/field.jsonl"
     lines = report(field, trace if field.records else None)
