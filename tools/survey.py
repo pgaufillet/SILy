@@ -9,8 +9,10 @@ Runs on CPython 3 and on the MicroPython unix port. ``--clocks`` prints
 the clocks' section alone (below), without track. Inputs:
 
 - JOURNAL_DIR: the field journal of one box as ``make journal`` copies it
-  (``OUT/journal``); the box (address, name, role) is the one of its
-  ``boot`` records. One is the walker's (``--walker``), the others boxes
+  (``OUT/journal``); the box (address, name, role) is the one of its last
+  ``boot`` record, its boots of another address left out (a board
+  configured with another role keeps its journal; `board`) and listed in
+  the clocks' section. One is the walker's (``--walker``), the others boxes
   at fixed positions (``--at``, decimal degrees, read from a map); a fixed
   box without journal is still a source the walker hears.
 - TRACK.gpx: the walker's track, a GPX file as Garmin Connect exports it:
@@ -36,16 +38,18 @@ window; a change of rate bends the hull by at most the change times a
 quarter of the window); a line's UTC is its ``t`` plus the envelope,
 linear between its points and held beyond its first and last. Where a
 node's boot has offsets they win over its own anchors: they follow its
-clock minute by minute where an anchor is held by its crystal (about
-90 ms an hour at 25 ppm) and they put every node on the gateway's clock,
+clock minute by minute where an anchor is held by its crystal (90 ms
+an hour at 25 ppm; boards measured at +44 and about +55 ppm,
+``docs/measurements.md``) and they put every node on the gateway's clock,
 so that the boxes' windows line up; its own anchors place the boots the
 gateway did not hear, and the gateway's. The clocks' section (in
-``survey.md``, and the whole output of ``--clocks``): per box and boot,
-its placement (the minute records with offsets, their span and the
-node's rate against the gateway's clock, positive when fast) and each anchor of its
-own against the placement without it: a node's against its offsets, a
-gateway's ``clock`` lines against its ``boot`` record's RTC alone
-(difference: that placement minus the anchor, ms).
+``survey.md``, and the whole output of ``--clocks``): per box, its boots
+of another address left out; per box and boot, its placement (the
+minute records with offsets, their span and the node's rate against the
+gateway's clock, positive when fast) and each anchor of its own against
+the placement without it: a node's against its offsets, a gateway's
+``clock`` lines against its ``boot`` record's RTC alone (difference:
+that placement minus the anchor, ms).
 
 Windows: each ``min`` record covers the window from the previous minute
 record of its boot (or the boot record) to its own ``t``; its UTC comes
@@ -508,7 +512,17 @@ def windows(run):
 
 
 def board(directory):
-    """Return the box of a journal directory: {address, name, role, runs, bad}."""
+    """Return the box of a journal directory: {address, name, role, runs,
+    others, bad}.
+
+    The box is that of the last boot record. A board configured with
+    another address keeps its journal: the runs of another address are
+    left out of ``runs`` and listed in ``others`` [(boot number, address)].
+    A run's address is that of its boot record; a run without one, of the
+    boot record before it (the first after it for the journal's first run,
+    its boot record removed by the journal's bound); a run in safe mode is
+    kept (its ``safe`` line has no address).
+    """
     try:
         records, bad = journal.read(directory)
     except OSError:
@@ -516,15 +530,23 @@ def board(directory):
     found = [r for r in records if r["k"] == "boot"]
     if not found:
         raise ValueError("%s: no boot record" % directory)
-    for r in found:
-        if r.get("address") != found[0].get("address"):
-            raise ValueError("%s: boot records of several addresses" % directory)
     last = found[-1]
+    runs = []
+    others = []
+    address = found[0].get("address")
+    for run in boots(records):
+        if run[0]["k"] == "boot":
+            address = run[0].get("address")
+        if run[0]["k"] == "safe" or address == last.get("address"):
+            runs.append(run)
+        else:
+            others.append((run[0].get("b"), address))
     return {
         "address": last.get("address"),
         "name": last.get("name"),
         "role": last.get("role"),
-        "runs": boots(records),
+        "runs": runs,
+        "others": others,
         "bad": bad,
     }
 
@@ -757,14 +779,37 @@ def _rate(env):
     return -(env[-1][1] - env[0][1]) * 1000000 / span
 
 
+def other_boots(others):
+    """Return the text of the boots of another address of a box (``others``
+    of `board`): "boots 4, 5 as address 2; boot 9 as address 3"."""
+    groups = {}
+    order = []
+    for b, a in others:
+        if a not in groups:
+            groups[a] = []
+            order.append(a)
+        groups[a].append("%s" % b)
+    parts = []
+    for a in order:
+        s = "s" if len(groups[a]) > 1 else ""
+        parts.append("boot%s %s as address %s" % (s, ", ".join(groups[a]), a))
+    return "; ".join(parts)
+
+
 def clock_lines(boards):
-    """Return the lines (Markdown) of the boxes' clocks: per box and boot, its
-    placement (`boot_clock`) and its anchors against the placement without
-    them (`differences`)."""
+    """Return the lines (Markdown) of the boxes' clocks: per box, its boots
+    of another address left out (`board`), then per boot its placement
+    (`boot_clock`) and its anchors against the placement without them
+    (`differences`)."""
     gateway = gateway_of(boards)
     lines = []
     for address in sorted(boards):
         box = boards[address]
+        if box.get("others"):
+            text = other_boots(box["others"])
+            lines.extend(
+                ["", "%s: %s left out (another address)." % (_label(address, boards), text)]
+            )
         for run in box["runs"]:
             if run[0]["k"] == "safe":
                 continue

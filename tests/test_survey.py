@@ -827,9 +827,19 @@ class CommandLine(unittest.TestCase):
         for path, address, name in ((CLI_WALKER, 3, "box3"), (CLI_GATEWAY, 0, "base")):
             _fresh(path)
             _write(path, 1, [(0, "boot", _boot(address, name))])
+        # A board configured as box 3 then as box 5: its first boot's record
+        # removed by the journal's bound, a boot in safe mode, the record of
+        # its last boot malformed.
         _fresh(CLI_MIXED)
-        _write(CLI_MIXED, 1, [(0, "boot", _boot(3, "box3"))])
-        _write(CLI_MIXED, 2, [(0, "boot", _boot(5, "box5"))])
+        _write(CLI_MIXED, 1, [(5000, "min", _minute([]))])
+        _write(CLI_MIXED, 2, [(0, "boot", _boot(3, "box3", ms=T0))])
+        _write(CLI_MIXED, 3, [(0, "safe", {"why": ["file: /config.json missing"]})])
+        _write(CLI_MIXED, 4, [(0, "boot", _boot(5, "box5", ms=T0 + 60000))])
+        _write(CLI_MIXED, 5, [(0, "boot", _boot(3, "box3"))])
+        _write(CLI_MIXED, 6, [(0, "boot", _boot(5, "box5")), (5000, "min", _minute([]))])
+        with open(CLI_MIXED + "/000001.log", "a") as f:
+            f.write('{"b": 7, "t": 0, "k": "boot", "address": 3, "na\n')
+        _write(CLI_MIXED, 7, [(5000, "min", _minute([]))])
 
     def _main(self, args):
         out = []
@@ -862,6 +872,35 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(
             self._main(["--clocks", CLI_WALKER, CLI_WALKER]),
             (1, "survey: " + CLI_WALKER + ": a second journal of 3"),
+        )
+
+    def test_other_address(self):
+        # The box of the last boot record: the boots of another address left
+        # out, the one before the first boot record by the first one (3), the
+        # one after a malformed boot record by the one before it (5).
+        box = survey.board(CLI_MIXED)
+        self.assertEqual((box["address"], box["name"], box["bad"]), (5, "box5", 1))
+        self.assertEqual([run[0]["b"] for run in box["runs"]], [3, 4, 6, 7])
+        self.assertEqual(box["others"], [(1, 3), (2, 3), (5, 3)])
+        out = []
+        self.assertEqual(survey.main(["survey.py", "--clocks", CLI_MIXED], out.append), 0)
+        self.assertEqual(
+            out,
+            [
+                "# Clocks",
+                "",
+                "box5 (5): boots 1, 2, 5 as address 3 left out (another address).",
+                "",
+                "box5 (5), boot 4: by its own anchors (1).",
+                "",
+                "box5 (5), boot 6: not placed.",
+                "",
+                "box5 (5), boot 7: not placed.",
+            ],
+        )
+        self.assertEqual(
+            survey.other_boots([(1, 3), (4, None), (2, 3)]),
+            "boots 1, 2 as address 3; boot 4 as address None",
         )
 
     def test_usage_errors(self):
@@ -898,7 +937,6 @@ class CommandLine(unittest.TestCase):
             (gpx + [CLI_DIR], CLI_DIR + ": no boot record"),
             (gpx + [CLI_GATEWAY], "no journal of the walker 3"),
             (gpx + [CLI_WALKER, CLI_WALKER], CLI_WALKER + ": a second journal of 3"),
-            (gpx + [CLI_MIXED], CLI_MIXED + ": boot records of several addresses"),
             (gpx + out + [CLI_WALKER], CLI_DIR + "/none/out: cannot write"),
             (
                 ["--gpx", CLI_DIR + "/track.gpx", "--at", "7=0.0,0.0009", CLI_WALKER, CLI_GATEWAY],

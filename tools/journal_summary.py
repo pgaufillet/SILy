@@ -302,12 +302,13 @@ def traffic(minutes):
     for tt in with_tt:
         for row in tt["o"]:
             node = nodes.setdefault(
-                row[0], {"medians": [], "maxima": [], "samples": 0, "offsets": 0}
+                row[0], {"medians": [], "p90s": [], "maxima": [], "samples": 0, "offsets": 0}
             )
             node["row"] = row
             if row[9]:
                 node["samples"] += row[9]
                 node["medians"].append(row[10])
+                node["p90s"].append(row[11])
                 node["maxima"].append(row[12])
             if len(row) > OFFSET_MS and row[OFFSET_MS] is not None:
                 node["offsets"] += 1

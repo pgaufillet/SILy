@@ -10,7 +10,8 @@ MicroPython's). Inputs:
 
 - JOURNAL_DIR: the field journal of one box as ``make journal`` copies it
   (``OUT/journal``), one per box; the box (address, name, role) is the one
-  of its ``boot`` records (``tools/survey.py``, `survey.load_boards`).
+  of its last ``boot`` record (``tools/survey.py``, `survey.board`: its
+  boots under another address, before a configuration, left out).
 - NETWORK: the network file ``make configure`` takes (``tools/box.py``),
   read for its ``profile`` alone (default 1, EU 869.525 MHz, as
   ``sily.config``): the radio figures of the trace's header.
@@ -29,10 +30,11 @@ MicroPython's). Inputs:
 Clocks: each boot is placed by the clocks of ``tools/survey.py``
 (`survey.boot_clock`: a node's boot by the gateway's clock offsets when it
 has some, else by its own anchors; the gateway's by its anchors). Left out
-and counted per box (`REASONS`): a boot in safe mode, a boot of another
-network (its key fingerprint differs from that of the gateway's last
-``boot`` record; no check without the gateway's journal), a boot without
-anchor nor offsets, a boot outside ``--from``/``--to``. Within a boot the
+and counted per box (`REASONS`): a boot of another address
+(`survey.board`), a boot in safe mode, a boot of another network (its
+key fingerprint differs from that of the gateway's last ``boot`` record;
+no check without the gateway's journal), a boot without anchor nor
+offsets, a boot outside ``--from``/``--to``. Within a boot the
 lines go in ``t`` order (a failure is journaled after its callback's
 time); a box's times are then clamped non-decreasing, so that an anchor
 moving its clock back cannot reorder its lines. Time 0 of the trace is
@@ -120,17 +122,22 @@ their median spacing):
   presence report of it; "≥k" when the chain breaks (a box on it
   detached, not placed then or unknown, or a loop);
 - gateway restarts (`restarts`): per later placed boot record of the
-  gateway (its return, T_back), short, or long when its reset cause is a
-  power-on (unplugged: the RTC lost, the nodes past their silence limit
-  when it lasts); the gateway's version before and after (of its minute
-  records with a sequence); per node: attached at T_back; settled as the
-  simulator's ``RootReboot`` defines it (attached, grounded and on the
-  gateway's new version: its first minute record so, after the previous
-  one) in s and in P, the gateway's presence period, against
-  `SHORT_BOUND` or `LONG_BOUND` P (the worst over 500 simulated seeds);
-  the first minute record of the gateway's new boot counting a test
-  message of it received; its test messages failed from 2 P before to
-  7 P after T_back; its detaches in the 2 P after;
+  gateway (its return, T_back): the time from the last ``off 0`` mark
+  since its previous placed boot, when there is one; its reset cause,
+  for information only (the RST button reads as a power-on, like a power
+  cut); the gateway's version before and after (of its minute records
+  with a sequence); per node: attached at T_back, which sets its bound,
+  as the simulator's ``RootReboot`` tells them apart (the worst over 500
+  simulated seeds): `SHORT_BOUND` P when attached (a short restart: the
+  gateway back before the node's silence limit), `LONG_BOUND` P when
+  detached (a long one), "?" when the node is not placed then; settled
+  as ``RootReboot`` defines it (attached, grounded and on the gateway's
+  new version: its first minute record so, after the previous one) in s
+  and in P, the gateway's presence period, against its bound; the first
+  minute record of the gateway's new boot counting a test message of it
+  received; its test messages failed from 2 P before to 7 P after
+  T_back; its detaches in the 2 P after. The restart is short, long or
+  mixed by the bounds of its nodes (unknown without one);
 - switch-offs (`switch_offs`) of nodes (a gateway's are its restarts): an
   ``off`` mark (noting the box's lines after it, if any), else a placed
   boot without end line. T_off: the mark;
@@ -146,6 +153,38 @@ their median spacing):
   mark) or the trace's end; the gateway's alarms for the box, late and
   silent (``sily.nodes``: 2.5 P and 4.5 P after its last presence
   received);
+- delivery, latency and losses of the test traffic (`delivery`,
+  ``sily.traffic``), per node: the gateway's rows (`DELIVERY`: received,
+  expected, duplicates, reordered, late, stale, node boots), totals since
+  each of its boots summed over its placed boots (`increase`), and per
+  phase the increase between its last minute records at or before the
+  phase's start and end; the test traffic lost at the gateway
+  (malformed, queue overflows, beyond its node bound); the node's own
+  ``tt`` (submitted, accepted, refused and failed per reason) summed over
+  its placed boots, and the messages the gateway cannot see: submitted
+  minus the gateway's expected (before the first or after the last one
+  received of a node boot, while the gateway is down or not placed, the
+  stale ones; the node's totals are those of its last minute record
+  journaled, so that its messages after it, up to ``journal.sync_s``
+  before a power cut, count at the gateway alone, possibly below 0); the
+  latency above the best case of the gateway's rows as
+  ``tools/journal_summary.py`` collects it (`latency`): samples, periods,
+  the median of the period medians, the highest p90 and maximum. A boot
+  whose boot record the journal's bound removed counts from its first
+  minute record;
+- duty cycle (`duty`), per box and placed boot with ``dc``: ``dc`` is the
+  time on air (ms) the board charged to its duty-cycle window at the
+  minute record (``mesh.dutycycle``: the current bin of 60 s and the 60
+  before it, so a frame counts for 60 to 61 minutes; the window kept in
+  RTC memory across resets, cleared at power-on); its highest value, its
+  time and its share of the profile's budget (priority 1); the share of
+  time on air over the first hour, ``dc`` / ``t`` at the boot's last
+  minute record within one window of its boot (``t``: since the board's
+  boot), an upper bound ("≤") after a reset other than a power-on (the
+  window may hold the previous boot's airtime); the increase over the
+  boot of the link's ``dw`` (a ready queue waiting for the window to
+  release airtime) and ``ddr`` (reports dropped for the allowance), 0
+  expected;
 - clocks (``tools/survey.py``, `survey.clock_lines`).
 
 OUT: ``--out``, default ``build/field``, created when missing. Exit
@@ -170,7 +209,7 @@ from mesh import profile as profiles  # noqa: E402
 from mesh.airtime import time_on_air_ms  # noqa: E402
 from mesh.frame import RANK_INFINITE  # noqa: E402
 from sily import record, traffic, utc  # noqa: E402
-from tools import survey  # noqa: E402
+from tools import journal_summary, survey  # noqa: E402
 
 USAGE = (
     "usage: field.py [--network NETWORK] [--mark UTC=LABEL]... [--marks FILE]"
@@ -185,7 +224,7 @@ PRESENCE_FRAME = 17
 PREAMBLE = 8  # symbols, ``sily.radio``
 LINK_LOSS_PCT = 10  # d_in points: a loss change of 0.1
 LINK_RSSI_DB = 3
-REASONS = ("safe mode", "other network", "no anchor", "outside --from/--to")
+REASONS = ("other address", "safe mode", "other network", "no anchor", "outside --from/--to")
 
 # Columns of a neighbour row (``sily.record.NEIGHBOUR_FIELDS``).
 D_IN = record.NEIGHBOUR_FIELDS.index("d_in")
@@ -193,8 +232,15 @@ RSSI = record.NEIGHBOUR_FIELDS.index("rssi")
 RSSI_MEAN = record.NEIGHBOUR_FIELDS.index("rssi_mean")
 SNR_MEAN = record.NEIGHBOUR_FIELDS.index("snr_mean")
 FRAMES = record.NEIGHBOUR_FIELDS.index("frames")
-# Column of a node's row at the gateway (``sily.traffic.FIELDS``).
+# Columns of a node's row at the gateway (``sily.traffic.FIELDS``): received,
+# and the delivery's totals since the gateway's boot (name, column).
 RECEIVED = traffic.FIELDS.index("received")
+DELIVERY = tuple(
+    [
+        (name, traffic.FIELDS.index(name))
+        for name in ("received", "expected", "duplicates", "reordered", "late", "stale", "boots")
+    ]
+)
 
 # Counters of the minute record: (piece, ((key, name in the trace), ...)).
 COUNTERS = (
@@ -216,7 +262,8 @@ DETACHED = (RANK_INFINITE, None, None, (), False)  # state: r, v, p, ps, at
 OK_HALVES = 5
 LATE_HALVES = 9
 # Settling after a gateway restart (presence periods), the worst of the
-# simulator's RootReboot over 500 seeds: a short restart, a long one.
+# simulator's RootReboot over 500 seeds: of a node still attached at the
+# gateway's return (a short restart), of one detached (a long one).
 SHORT_BOUND = 2.2
 LONG_BOUND = 5.4
 # Windows around a restart and a switch-off (presence periods): failures
@@ -272,6 +319,8 @@ def place(boards, start=None, stop=None):
         count = {"boots": len(runs), "placed": 0, "lines": 0}
         for reason in REASONS:
             count[reason] = 0
+        count["other address"] = len(box.get("others") or ())
+        count["boots"] += count["other address"]
         counts[address] = count
         placed = []
         for k in range(len(runs)):
@@ -553,8 +602,9 @@ class Field:
     time 0, ``last``: of the last placed line, both None when no boot is
     placed; ``records``: the trace, ``hdr`` first (``i`` 0), then by time
     (``i`` 1, 2...), ``eof`` last; empty when no boot is placed. For the
-    figures: ``states`` {address: `states`}, ``reports`` [(UTC, origin,
-    parent)] of the gateway's presence reports, ``period`` P (ms, the
+    figures: ``profile`` (``mesh.profile.Profile``), ``states`` {address:
+    `states`}, ``reports`` [(UTC, origin, parent)] of the gateway's presence
+    reports, ``period`` P (ms, the
     ``presence_s`` of the gateway's first placed boot record, else of
     another box's; None without one), ``minute`` R (ms, the median spacing
     of the minute records; None without two).
@@ -565,6 +615,7 @@ class Field:
         self.boots = boots
         self.counts = counts
         self.marks = list(marks)
+        self.profile = None
         self.utc0 = None
         self.last = None
         self.records = []
@@ -583,6 +634,7 @@ def build(boards, profile=None, start=None, stop=None, marks=()):
     boots, counts = place(boards, start, stop)
     order = sorted(range(len(marks)), key=lambda k: (marks[k]["utc"], k))
     field = Field(boards, boots, counts, [marks[k] for k in order])
+    field.profile = profile
     _figures(field)
     firsts = [b[0]["lines"][0][0] for b in boots.values() if b]
     if not firsts:
@@ -1012,6 +1064,105 @@ def _back(field, address, after):
     return min(times) if times else None
 
 
+def increase(boots, get, lo=None, hi=None):
+    """Return {name: increase} over [lo, hi] (UTC, None: unbounded) of the
+    totals since boot that get(minute record) reads ({name: total}, None
+    when the record has none), summed over boots (placed boots of one box):
+    per boot, the totals of its last minute record having some at or before
+    hi minus those at or before lo (none before its first; a boot whose
+    boot record was removed: its first record's, the baseline)."""
+    out = {}
+    for boot in boots:
+        first = base = end = None
+        for ms, r in boot["lines"]:
+            v = get(r) if r["k"] == "min" else None
+            if v is None:
+                continue
+            if first is None:
+                first = v
+            if lo is not None and ms <= lo:
+                base = v
+            if hi is None or ms <= hi:
+                end = v
+        if end is None:
+            continue
+        if base is None and boot["cut"]:
+            base = first
+        for name in end:
+            out[name] = out.get(name, 0) + end[name] - (base or {}).get(name, 0)
+    return out
+
+
+def row_of(node):
+    """Return the get of `increase` reading the gateway's test traffic row of
+    node: {name: total} of `DELIVERY`."""
+
+    def get(r):
+        tt = r.get("tt")
+        for row in (tt.get("o") if isinstance(tt, dict) else None) or ():
+            if row[0] == node:
+                return dict([(name, row[k] or 0) for name, k in DELIVERY])
+        return None
+
+    return get
+
+
+def sent(r):
+    """The get of `increase` reading a node's test traffic (``tt``):
+    ``submitted``, ``accepted``, ``refused R`` and ``failed R`` per reason R."""
+    tt = r.get("tt")
+    if not isinstance(tt, dict) or "n" not in tt:
+        return None
+    out = {"submitted": tt["n"], "accepted": tt["ok"]}
+    for key, word in (("ref", "refused"), ("fail", "failed")):
+        for reason, n in tt.get(key) or ():
+            out["%s %s" % (word, reason)] = n
+    return out
+
+
+def lost(r):
+    """The get of `increase` reading the gateway's test traffic lost
+    (``tt``: ``mal`` malformed, ``q`` queue overflows, ``ovf`` beyond the
+    node bound)."""
+    tt = r.get("tt")
+    if not isinstance(tt, dict) or "o" not in tt:
+        return None
+    return {"mal": tt.get("mal", 0), "q": tt.get("q", 0), "ovf": tt.get("ovf", 0)}
+
+
+def duty_counters(r):
+    """The get of `increase` reading the duty-cycle counters of the link
+    (``dw`` waits, ``ddr`` drops)."""
+    link = r.get("link")
+    if not isinstance(link, dict):
+        return None
+    return {"dw": link.get("dw") or 0, "ddr": link.get("ddr") or 0}
+
+
+def latency(boots):
+    """Return {node: (samples, periods, median of the period medians,
+    highest p90, highest maximum; ms)} of the gateway's placed boots: its
+    rows' latency above the best case, per period of the minute record
+    (``tools/journal_summary.py``, `journal_summary.traffic`)."""
+    merged = {}
+    for boot in boots:
+        found = journal_summary.traffic([r for _, r in boot["lines"] if r["k"] == "min"])
+        nodes = found.get("gateway") if found is not None else None
+        for node in sorted(nodes or ()):
+            got = nodes[node]
+            m = merged.setdefault(node, {"samples": 0, "medians": [], "p90s": [], "maxima": []})
+            m["samples"] += got["samples"]
+            for key in ("medians", "p90s", "maxima"):
+                m[key] += got[key]
+    out = {}
+    for node in merged:
+        m = merged[node]
+        if m["medians"]:
+            median = journal_summary._median(m["medians"])
+            out[node] = (m["samples"], len(m["medians"]), median, max(m["p90s"]), max(m["maxima"]))
+    return out
+
+
 def _last_presence(field, address, before):
     # UTC of the gateway's last presence report of address up to before
     # (None: no bound), None without one.
@@ -1050,9 +1201,10 @@ def inputs(field):
     lines.extend(
         [
             "",
-            "Left out: safe mode (the boot's only line); other network (a key fingerprint"
-            " other than the gateway's); no anchor (no RTC time, page or gateway offset);"
-            " outside --from/--to. Lines skipped: truncated or malformed.",
+            "Left out: other address (the board's boots under another address, its journal"
+            " kept across a configuration); safe mode (the boot's only line); other network"
+            " (a key fingerprint other than the gateway's); no anchor (no RTC time, page or"
+            " gateway offset); outside --from/--to. Lines skipped: truncated or malformed.",
         ]
     )
     return lines
@@ -1194,6 +1346,15 @@ def formation(field):
     return lines
 
 
+def _off_mark(field, address, after, until):
+    # UTC of the last ``off`` mark of address within (after, until], None without one.
+    found = None
+    for m in field.marks:
+        if m["kind"] == "off" and m["arg"] == address and after < m["utc"] <= until:
+            found = m["utc"]
+    return found
+
+
 def restarts(field):
     """Return the lines of the gateway restarts' section (module documentation)."""
     gateway = field.boots.get(survey.GATEWAY, [])
@@ -1204,11 +1365,13 @@ def restarts(field):
         _resolution(field)
         + " Settled: the node's first minute record attached, grounded and on the"
         " gateway's new version (the simulator's RootReboot), after its previous one;"
-        " bound %.1f P after a short restart, %.1f P after a long one (reset cause"
-        " power-on), the worst of 500 simulated seeds. Delivered: the gateway's first"
-        " minute record counting a test message of the node, after its previous one."
-        " Test messages failed from %d P before to %d P after the return, detaches in"
-        " the %d P after it."
+        " its bound, the worst of 500 simulated seeds, by its state at the return:"
+        " %.1f P attached (a short restart), %.1f P detached (a long one, beyond the"
+        " nodes' silence limit), ? not placed then. The restart short, long or mixed by"
+        " its nodes; its reset cause for information only (the RST button reads as a"
+        " power-on, like a power cut). Delivered: the gateway's first minute record"
+        " counting a test message of the node, after its previous one. Test messages"
+        " failed from %d P before to %d P after the return, detaches in the %d P after it."
         % (SHORT_BOUND, LONG_BOUND, FAILS_BEFORE, FAILS_AFTER, DETACHES_AFTER)
     ]
     for k in returns:
@@ -1216,29 +1379,11 @@ def restarts(field):
         back = boot["lines"][0][0]
         record = boot["lines"][0][1]
         period = record["presence_s"] * 1000 if record.get("presence_s") else field.period
-        long = record.get("reset") == "power"
-        bound = LONG_BOUND if long else SHORT_BOUND
         stop = gateway[k + 1]["lines"][0][0] if k + 1 < len(gateway) else None
         new = _version(boot)
         old = _version(gateway[k - 1], True)
-        lines.extend(
-            [
-                "",
-                "Boot %s of the gateway at %s, reset %s: %s restart; version %s to %s."
-                % (
-                    boot["b"],
-                    _when(field, back),
-                    record.get("reset"),
-                    "long" if long else "short",
-                    "-" if old is None else old,
-                    "-" if new is None else new,
-                ),
-                "",
-                "| box | attached at return | settled (s) | settled (P) | within %.1f P"
-                " | delivered (s) | test messages failed | detaches |" % bound,
-                "|---|---|---|---|---|---|---|---|",
-            ]
-        )
+        rows = []
+        kinds = []
         for address in sorted(field.boots):
             if address == survey.GATEWAY or period is None:
                 continue
@@ -1247,22 +1392,59 @@ def restarts(field):
             if not _lines(field, address, lo, hi):
                 continue
             s = state_at(field.states[address], back)
+            bound = None
+            if s is not None:
+                kind, bound = ("short", SHORT_BOUND) if s[0] else ("long", LONG_BOUND)
+                if kind not in kinds:
+                    kinds.append(kind)
             cells = [
                 _label(address, field.boards),
                 "-" if s is None else ("yes" if s[0] else "no"),
+                "?" if bound is None else "%.1f (%s)" % (bound, kind),
             ]
             got = None if new is None else settled(field.boots[address], back, stop, new)
             if got is None:
                 cells += ["not seen", "-", "-"]
             else:
                 a, b = got[0] - back, got[1] - back
-                within = "yes" if b <= bound * period else ("no" if a > bound * period else "?")
+                within = "-"
+                if bound is not None:
+                    within = (
+                        "yes" if b <= bound * period else ("no" if a > bound * period else "?")
+                    )
                 cells += [_interval(a, b), _interval(a, b, period), within]
             got = delivered(boot, address)
             cells.append("-" if got is None else _interval(got[0] - back, got[1] - back))
             cells.append(_count(field, address, "fail", lo, hi, traffic.PORT))
             cells.append(_count(field, address, "detach", back, back + DETACHES_AFTER * period))
-            lines.append("| " + " | ".join(["%s" % c for c in cells]) + " |")
+            rows.append("| " + " | ".join(["%s" % c for c in cells]) + " |")
+        kind = "mixed" if len(kinds) > 1 else (kinds[0] if kinds else None)
+        mark = _off_mark(field, survey.GATEWAY, gateway[k - 1]["lines"][0][0], back)
+        lines.extend(
+            [
+                "",
+                "Boot %s of the gateway at %s%s: %s, reset %s; version %s to %s."
+                % (
+                    boot["b"],
+                    _when(field, back),
+                    "" if mark is None else ", %s after the off mark" % _seconds(back - mark),
+                    "restart, no node placed then" if kind is None else kind + " restart",
+                    record.get("reset"),
+                    "-" if old is None else old,
+                    "-" if new is None else new,
+                ),
+            ]
+        )
+        if rows:
+            lines.extend(
+                [
+                    "",
+                    "| box | attached at return | bound (P) | settled (s) | settled (P)"
+                    " | within bound | delivered (s) | test messages failed | detaches |",
+                    "|---|---|---|---|---|---|---|---|---|",
+                ]
+            )
+            lines.extend(rows)
     return lines
 
 
@@ -1343,6 +1525,166 @@ def switch_offs(field):
     return lines
 
 
+def _name(field, address):
+    return _label(address, field.boards) if address in field.boards else "box %s" % address
+
+
+def _cells(cells):
+    return "| " + " | ".join(["%s" % c for c in cells]) + " |"
+
+
+def _reasons(totals, word):
+    # "n (reason xk, ...)" of the totals of `sent` named word R, "0" without.
+    pairs = []
+    for key in sorted(totals):
+        if key.startswith(word + " ") and totals[key]:
+            pairs.append((key[len(word) + 1 :], totals[key]))
+    n = sum([pair[1] for pair in pairs])
+    return "%d (%s)" % (n, journal_summary._reasons(pairs)) if pairs else "0"
+
+
+def delivery(field):
+    """Return the lines of the delivery's section (module documentation)."""
+    gateway = field.boots.get(survey.GATEWAY, [])
+    nodes = {}
+    for boot in gateway:
+        for _, r in boot["lines"]:
+            tt = r.get("tt") if r["k"] == "min" else None
+            for row in (tt.get("o") if isinstance(tt, dict) else None) or ():
+                nodes[row[0]] = True
+    sides = {}  # node -> its own totals (`sent`), when it has some
+    for address in sorted(field.boots):
+        if address != survey.GATEWAY:
+            got = increase(field.boots[address], sent)
+            if got:
+                sides[address] = got
+                nodes[address] = True
+    if not nodes:
+        return ["No test traffic."]
+    phases = [m for m in field.marks if m["kind"] == "phase"]
+    lines = [
+        "Gateway side (its rows, ``sily.traffic``): totals since each of its boots, summed"
+        " over its placed boots; expected: the span of the numbers received (lowest to"
+        " highest) of each node boot; late: too far behind to tell, not received; stale:"
+        " of an older node boot, ignored; node boots: seen per gateway boot, summed. A"
+        " phase's: the increase between the gateway's last minute records at or before"
+        " its start and its end (R).",
+        "",
+        "| box | phase | received | expected | share | duplicates | reordered | late | stale"
+        " | node boots |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    totals = {}
+    for node in sorted(nodes):
+        spans = []
+        for k in range(len(phases)):
+            end = phases[k + 1]["utc"] if k + 1 < len(phases) else field.last
+            spans.append((phases[k]["arg"], phases[k]["utc"], end))
+        spans.append(("all", None, None))
+        for name, lo, hi in spans:
+            got = increase(gateway, row_of(node), lo, hi)
+            if name == "all":
+                totals[node] = got
+            if not got:
+                continue
+            share = "-"
+            if got["expected"]:
+                share = "%.1f %%" % (100 * got["received"] / got["expected"])
+            cells = [_name(field, node), name, got["received"], got["expected"], share]
+            lines.append(_cells(cells + [got[n] for n, _ in DELIVERY[2:]]))
+    gone = increase(gateway, lost)
+    if gone:
+        lines.extend(
+            [
+                "",
+                "Lost at the gateway: %d malformed, %d queue overflows, %d beyond its node bound."
+                % (gone["mal"], gone["q"], gone["ovf"]),
+            ]
+        )
+    lines.extend(
+        [
+            "",
+            "Node side (its ``tt``): totals since each of its placed boots, summed; refused"
+            " by the link, failed after acceptance, per reason (``sily.traffic``). Not seen"
+            " by the gateway: submitted minus its expected, the messages before the first or"
+            " after the last one received of a node boot, while the gateway was down or not"
+            " placed, and stale ones. The node's totals are those of its last minute record"
+            " journaled: its messages after it (up to R before a stop, up to the journal's"
+            " sync period before a power cut) count at the gateway alone, possibly below 0.",
+            "",
+            "| box | submitted | accepted | refused | failed | not seen by the gateway |",
+            "|---|---|---|---|---|---|",
+        ]
+    )
+    for node in sorted(sides):
+        own = sides[node]
+        seen = totals.get(node)
+        cells = [_name(field, node), own.get("submitted", 0), own.get("accepted", 0)]
+        cells += [_reasons(own, "refused"), _reasons(own, "failed")]
+        cells.append(own.get("submitted", 0) - seen["expected"] if seen else "-")
+        lines.append(_cells(cells))
+    lines.extend(
+        [
+            "",
+            "Latency above the best case (``sily.traffic``: reception minus submission, minus"
+            " its smallest over the last periods: queueing, access, retries and holding above"
+            " the fastest delivery), per period of the gateway's minute record:",
+            "",
+            "| box | samples | periods | median of the period medians (ms) | highest p90 (ms)"
+            " | max (ms) |",
+            "|---|---|---|---|---|---|",
+        ]
+    )
+    late = latency(gateway)
+    for node in sorted(late):
+        lines.append(_cells([_name(field, node)] + list(late[node])))
+    return lines
+
+
+def duty(field):
+    """Return the lines of the duty cycle's section (module documentation)."""
+    budget = field.profile.budget_ms()
+    window = field.profile.window_ms()
+    lines = [
+        "dc: the minute record's ms on air in the duty-cycle window (``mesh.dutycycle``):"
+        " the current bin of 60 s and the 60 before it, a frame counted from 60 to 61"
+        " minutes, its computed time on air or its measured one when longer; kept across"
+        " resets in RTC memory, cleared at power-on. Budget: the profile's, %d ms per %d s"
+        " (priority 1; 80 %% and 60 %% of it for priorities 2 and 3). First hour: dc / t,"
+        " the share of time on air, at the boot's last minute record within %d s of its"
+        " boot (t: the board's clock); ≤ after a reset other than a power-on (the window"
+        " may hold the previous boot's airtime). Waits: a ready queue waiting for the"
+        " window to release airtime; drops: reports dropped for the allowance (0 expected)."
+        % (budget, window // 1000, window // 1000),
+        "",
+        "| box | boot | reset | max dc (ms) | at (UTC) | of the budget | first hour | waits"
+        " | drops |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    for address in sorted(field.boots):
+        for boot in field.boots[address]:
+            top = rate = None
+            for ms, r in boot["lines"]:
+                if r["k"] != "min" or r.get("dc") is None:
+                    continue
+                if top is None or r["dc"] > top[0]:
+                    top = (r["dc"], ms)
+                if 0 < r["t"] <= window:
+                    rate = 100 * r["dc"] / r["t"]
+            if top is None:
+                continue
+            reset = boot["lines"][0][1].get("reset") if not boot["cut"] else None
+            first_hour = "-"
+            if rate is not None:
+                first_hour = ("" if reset == "power" else "≤ ") + "%.2f %%" % rate
+            counts = increase([boot], duty_counters)
+            cells = [_label(address, field.boards), boot["b"], reset or "-", top[0]]
+            cells += [_clock(top[1]), "%.1f %%" % (100 * top[0] / budget), first_hour]
+            cells += [counts.get("dw", "-"), counts.get("ddr", "-")]
+            lines.append(_cells(cells))
+    return lines
+
+
 # Sections of the report, in order: (title, function(`Field`) -> lines); the
 # figures' sections between the marks and the clocks.
 SECTIONS = (
@@ -1351,6 +1693,8 @@ SECTIONS = (
     ("Formation and joins", formation),
     ("Gateway restarts", restarts),
     ("Switch-offs", switch_offs),
+    ("Delivery, latency and losses", delivery),
+    ("Duty cycle", duty),
     ("Clocks", clocks),
 )
 

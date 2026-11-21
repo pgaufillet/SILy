@@ -520,7 +520,9 @@ the survey compares the two placements:
 
     tools/survey.py --clocks build/run/base/journal build/run/box3/journal ...
 
-prints, per box and boot, how it is placed (the gateway's offsets: the
+prints, per box, its boots of another address left out (a board
+configured for another box keeps its journal: the box is that of the
+last boot record), then per boot how it is placed (the gateway's offsets: the
 minute records with one, their span and the node's rate against the
 gateway's clock in ppm, positive when fast; or its own anchors) and each anchor of its own
 against the placement without it (a node's against the gateway's
@@ -781,9 +783,11 @@ them as one trace in the format of `sim/trace.py`, `OUT/field.jsonl`
 box, named by its address. Each boot is placed as `tools/survey.py`
 places it: a node's by the gateway's clock offsets when it has some,
 else by its own anchors, the gateway's by its anchors (*Application*,
-the field journal). Left out and counted: a boot in safe mode, of
-another network (a key fingerprint other than the gateway's), without
-anchor nor offsets, or wholly outside `FROM`/`TO` (the earlier tests a
+the field journal). The box is that of a journal's last boot record.
+Left out and counted: a boot under another address (a board configured
+for another box keeps its journal), in safe mode, of another network (a
+key fingerprint other than the gateway's), without anchor nor offsets,
+or wholly outside `FROM`/`TO` (the earlier tests a
 journal still holds; times in ISO 8601 with their zone, `Z` for UTC or
 the local offset: `2026-11-24T19:30:00Z`, `2026-11-24T20:30:00+01:00`).
 Time 0 is the earliest placed line, floored to the second; its UTC is
@@ -838,14 +842,17 @@ once a second; the minute records' period R):
   a box without journal by the gateway's last presence report of it;
   `≥k` when the chain breaks: a box on it detached, down or unknown). A
   `phase` mark at the test's end closes the last phase measured;
-- gateway restarts: per later gateway boot, short, or long after a
-  power-on (unplugged), its version before and after; per node, attached
-  or not at the return, the interval in which it settled (attached,
-  grounded and on the new version: its first minute record so, after
-  the previous one), in s and in presence periods P against the
-  simulator's worst (`RootReboot`: 2.2 P after a short restart, 5.4 P
-  after a long one), its first test message counted by the gateway, its
+- gateway restarts: per later gateway boot, the time since the `off 0`
+  mark before it, its reset cause (for information: the RST button reads
+  as a power-on, like a power cut), its version before and after; per
+  node, attached or not at the return, which sets its bound, the
+  simulator's worst (`RootReboot`: 2.2 P when still attached, a short
+  restart; 5.4 P when detached, a long one), the interval in which it
+  settled (attached, grounded and on the new version: its first minute
+  record so, after the previous one), in s and in presence periods P
+  against that bound, its first test message counted by the gateway, its
   test messages failed around the return and its detaches just after;
+  the restart short, long or mixed by its nodes;
 - switch-offs of nodes: at an `off` mark (noting the box's journal when
   it goes on after the mark), else inferred for a boot without end line
   (from the later of its last line and the start of the last minute
@@ -854,7 +861,24 @@ once a second; the minute records' period R):
   leave it, to be attached and grounded elsewhere, its new parent and its
   test messages failed on the way; the gateway's late and silent alarms
   for the box (2.5 P and 4.5 P after its last presence received);
-- the clocks' section of `tools/survey.py --clocks`.
+- delivery, latency and losses of the test traffic, per node: the
+  gateway's counts (received of expected, duplicates, reordered, late,
+  stale, node boots) summed over its boots, per phase and over the
+  trace; the node's own (submitted, accepted, refused and failed per
+  reason) and the messages the gateway cannot see (submitted minus
+  expected: before the first or after the last one received of a node
+  boot, or sent while the gateway was down; below 0 when the node's last
+  lines were lost to a power cut); the latency above the best
+  case as `tools/journal_summary.py` reads it (samples, median of the
+  per-period medians, highest p90, maximum);
+- the duty cycle per box and boot: the highest `dc` of the minute
+  records (the time on air in the board's one-hour window, kept across
+  resets, cleared at power-on), its time and share of the profile's
+  budget, the share of time on air over the first hour (an upper bound
+  after a reset other than a power-on), the duty-cycle waits and drops
+  (0 expected);
+- the clocks' section of `tools/survey.py --clocks`, with the boots of
+  another address a journal holds.
 
 ## Bench
 

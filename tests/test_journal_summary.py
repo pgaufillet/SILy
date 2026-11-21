@@ -388,8 +388,8 @@ class Traffic(unittest.TestCase):
         self.assertEqual(sorted(t), [3, 4])
         self.assertEqual(t[3]["row"][2:4], [17, 18])
         self.assertEqual(
-            (t[3]["medians"], t[3]["maxima"], t[3]["samples"]),
-            ([100, 300, 200], [900, 2000, 700], 18),
+            (t[3]["medians"], t[3]["p90s"], t[3]["maxima"], t[3]["samples"]),
+            ([100, 300, 200], [900, 2000, 500], [900, 2000, 700], 18),
         )
         self.assertEqual((t[4]["medians"], t[4]["samples"]), ([0, 10], 12))
         self.assertEqual(t[4]["row"][8], 2)

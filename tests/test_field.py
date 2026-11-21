@@ -206,6 +206,7 @@ class Placement(unittest.TestCase):
                 "boots": 5,
                 "placed": 1,
                 "lines": 2,
+                "other address": 0,
                 "safe mode": 1,
                 "other network": 1,
                 "no anchor": 2,
@@ -663,6 +664,7 @@ class Report(unittest.TestCase):
         ]
         boards = _boards(_gateway([gateway]), _node(node))
         boards[1]["bad"] = 2
+        boards[1]["others"] = [(7, 2)]  # survey.board: a boot as box 2 before
         f = field.build(boards)
         lines = field.report(f, "out/field.jsonl")
         self.assertEqual(
@@ -676,15 +678,16 @@ class Report(unittest.TestCase):
                 "",
                 "## Inputs",
                 "",
-                "| box | boots | placed | safe mode | other network | no anchor"
+                "| box | boots | placed | other address | safe mode | other network | no anchor"
                 " | outside --from/--to | lines placed | lines skipped |",
-                "|---|---|---|---|---|---|---|---|---|",
-                "| base (0) | 1 | 1 | 0 | 0 | 0 | 0 | 2 | 0 |",
-                "| box1 (1) | 3 | 1 | 1 | 0 | 1 | 0 | 2 | 2 |",
+                "|---|---|---|---|---|---|---|---|---|---|",
+                "| base (0) | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 2 | 0 |",
+                "| box1 (1) | 4 | 1 | 1 | 1 | 0 | 1 | 0 | 2 | 2 |",
                 "",
-                "Left out: safe mode (the boot's only line); other network (a key fingerprint"
-                " other than the gateway's); no anchor (no RTC time, page or gateway offset);"
-                " outside --from/--to. Lines skipped: truncated or malformed.",
+                "Left out: other address (the board's boots under another address, its journal"
+                " kept across a configuration); safe mode (the boot's only line); other network"
+                " (a key fingerprint other than the gateway's); no anchor (no RTC time, page or"
+                " gateway offset); outside --from/--to. Lines skipped: truncated or malformed.",
                 "",
             ],
         )

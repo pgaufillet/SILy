@@ -389,9 +389,10 @@ class Hops(unittest.TestCase):
 
 class Restarts(unittest.TestCase):
     def runs(self):
-        # Gateway: boot 1 at T0 on version 3; a short restart (boot 2,
-        # reset hard) at 100 s on version 4; a long one (boot 3, a power-on:
-        # its RTC lost, placed by a page's clock line) at 300 s on version 5.
+        # Gateway: boot 1 at T0 on version 3; a short restart (boot 2, its
+        # RST button: a power-on, the nodes still attached) at 100 s on
+        # version 4; a long one (boot 3, unplugged: its RTC lost, placed by a
+        # page's clock line, the nodes detached) at 300 s on version 5.
         base = [_boot(1, T0, 0), _ev(1, 500, "attach", par=None, rank=0)]
         # Version 2 at first: the version before a restart is the last one.
         base += [
@@ -399,7 +400,7 @@ class Restarts(unittest.TestCase):
             for t in range(10000, 100000, 10000)
         ]
         # No version yet at its first minute record (version 0, no sequence).
-        again = [_boot(2, T0 + 100000, 0), _min(2, 10000, ver=0, seq=None)]
+        again = [_boot(2, T0 + 100000, 0, reset="power"), _min(2, 10000, ver=0, seq=None)]
         received = {20000: [], 30000: [_row(1, 0)], 40000: [_row(1, 2)]}
         for t in range(20000, 200000, 10000):
             tt = {"o": received.get(t, [_row(1, 3), _row(3, 1)]), "mal": 0, "q": 0, "ovf": 0}
@@ -441,49 +442,87 @@ class Restarts(unittest.TestCase):
         return {0: [base, again, power], 1: [relay1], 2: [relay2], 3: [leaf]}
 
     def test_short_and_long(self):
-        f = field.build(_boards_of(self.runs()))
+        # The off marks of the gateway: the last one since its previous boot.
+        marks = [field.mark(T0 + ms, "off 0") for ms in (50000, 99000, 225000)]
+        f = field.build(_boards_of(self.runs()), marks=marks)
         lines = field.restarts(f)
         self.assertEqual(
             lines[0],
             "Times: events polled once a second, minute records every R (R = 10 s, their"
             " median spacing); P = 30 s, the gateway's presence period. Settled: the node's"
             " first minute record attached, grounded and on the gateway's new version (the"
-            " simulator's RootReboot), after its previous one; bound 2.2 P after a short"
-            " restart, 5.4 P after a long one (reset cause power-on), the worst of 500"
-            " simulated seeds. Delivered: the gateway's first minute record counting a test"
-            " message of the node, after its previous one. Test messages failed from 2 P"
-            " before to 7 P after the return, detaches in the 2 P after it.",
+            " simulator's RootReboot), after its previous one; its bound, the worst of 500"
+            " simulated seeds, by its state at the return: 2.2 P attached (a short restart),"
+            " 5.4 P detached (a long one, beyond the nodes' silence limit), ? not placed"
+            " then. The restart short, long or mixed by its nodes; its reset cause for"
+            " information only (the RST button reads as a power-on, like a power cut)."
+            " Delivered: the gateway's first minute record counting a test message of the"
+            " node, after its previous one. Test messages failed from 2 P before to 7 P"
+            " after the return, detaches in the 2 P after it.",
         )
         head = (
-            "| box | attached at return | settled (s) | settled (P) | within %s P"
+            "| box | attached at return | bound (P) | settled (s) | settled (P) | within bound"
             " | delivered (s) | test messages failed | detaches |"
         )
-        sep = "|---|---|---|---|---|---|---|---|"
+        sep = "|---|---|---|---|---|---|---|---|---|"
         self.assertEqual(
             lines[1:],
             [
                 "",
-                "Boot 2 of the gateway at 10:01:40 (t 100.0 s), reset hard: short restart;"
-                " version 3 to 4.",
+                # A power-on, yet short: the nodes were still attached.
+                "Boot 2 of the gateway at 10:01:40 (t 100.0 s), 1 s after the off mark: short"
+                " restart, reset power; version 3 to 4.",
                 "",
-                head % "2.2",
+                head,
                 sep,
-                "| relay1 (1) | yes | 10.0 to 20.0 | 0.3 to 0.7 | yes | 30.0 to 40.0 | 2 | 1 |",
+                "| relay1 (1) | yes | 2.2 (short) | 10.0 to 20.0 | 0.3 to 0.7 | yes"
+                " | 30.0 to 40.0 | 2 | 1 |",
                 # Settled across the bound (66 s): undecided.
-                "| leaf (3) | yes | 60.0 to 70.0 | 2.0 to 2.3 | ? | 40.0 to 50.0 | 0 | 0 |",
+                "| leaf (3) | yes | 2.2 (short) | 60.0 to 70.0 | 2.0 to 2.3 | ? | 40.0 to 50.0"
+                " | 0 | 0 |",
                 "",
-                "Boot 3 of the gateway at 10:05:00 (t 300.0 s), reset power: long restart;"
-                " version 4 to 5.",
+                "Boot 3 of the gateway at 10:05:00 (t 300.0 s), 75 s after the off mark: long"
+                " restart, reset power; version 4 to 5.",
                 "",
-                head % "5.4",
+                head,
                 sep,
-                "| relay1 (1) | no | 90.0 to 100.0 | 3.0 to 3.3 | yes | - | 1 | 0 |",
-                "| relay2 (2) | - | not seen | - | - | - | 0 | 0 |",
-                "| leaf (3) | no | 170.0 to 180.0 | 5.7 to 6.0 | no | - | 0 | 0 |",
+                "| relay1 (1) | no | 5.4 (long) | 90.0 to 100.0 | 3.0 to 3.3 | yes | - | 1 | 0 |",
+                "| relay2 (2) | - | ? | not seen | - | - | - | 0 | 0 |",
+                "| leaf (3) | no | 5.4 (long) | 170.0 to 180.0 | 5.7 to 6.0 | no | - | 0 | 0 |",
             ],
         )
         # The gateway's boots without end line are its restarts, not switch-offs.
         self.assertEqual((field.offs(f), field.switch_offs(f)), ([], ["No switch-off."]))
+
+    def test_mixed(self):
+        # Relay1 still attached at the gateway's return, relay2 detached
+        # before it, the leaf not up yet: a mixed restart. At the gateway's
+        # third boot, no node placed, no off mark since its second boot.
+        gateway = [[_boot(1, T0, 0), _min(1, 10000)], [_boot(2, T0 + 100000, 0), _min(2, 10000)]]
+        gateway.append([_boot(3, T0 + 400000, 0)])
+        relay1 = [_boot(1, T0, 1), _ev(1, 5000, "attach", par=0, rank=8), _min(1, 150000)]
+        relay2 = [_boot(1, T0, 2), _ev(1, 5000, "attach", par=0, rank=8)]
+        relay2 += [_ev(1, 90000, "detach", was=0), _min(1, 150000)]
+        leaf = [_boot(1, T0 + 150000, 3), _min(1, 10000)]
+        runs = {0: gateway, 1: [relay1], 2: [relay2], 3: [leaf]}
+        f = field.build(_boards_of(runs), marks=[field.mark(T0 + 90000, "off 0")])
+        self.assertEqual(
+            field.restarts(f)[2:],
+            [
+                "Boot 2 of the gateway at 10:01:40 (t 100.0 s), 10 s after the off mark: mixed"
+                " restart, reset hard; version - to -.",
+                "",
+                "| box | attached at return | bound (P) | settled (s) | settled (P) | within bound"
+                " | delivered (s) | test messages failed | detaches |",
+                "|---|---|---|---|---|---|---|---|---|",
+                "| relay1 (1) | yes | 2.2 (short) | not seen | - | - | - | 0 | 0 |",
+                "| relay2 (2) | no | 5.4 (long) | not seen | - | - | - | 0 | 0 |",
+                "| leaf (3) | - | ? | not seen | - | - | - | 0 | 0 |",
+                "",
+                "Boot 3 of the gateway at 10:06:40 (t 400.0 s): restart, no node placed then,"
+                " reset hard; version - to -.",
+            ],
+        )
 
     def test_settled_and_delivered(self):
         runs = self.runs()
@@ -652,6 +691,164 @@ class SwitchOffs(unittest.TestCase):
                 " alarms: late ≤ 70.0, silent ≤ 130.0 (its last presence 10:00:45).",
                 "",
                 "No child of it then.",
+            ],
+        )
+
+
+def _tt_row(node, received, expected, more=(0, 0, 0, 0, 1), latency=(0, None, None, None)):
+    # A gateway's test traffic row of node (boot 1): duplicates, reordered,
+    # late, stale, node boots in more; samples, median, p90, max in latency.
+    return [node, 1, received, expected] + list(more) + list(latency)
+
+
+def _gw_tt(rows, mal=0, q=0):
+    return {"o": rows, "mal": mal, "q": q, "ovf": 0}
+
+
+def _own(n, ok, ref=(), fail=()):
+    # A node's test traffic totals (``tt``).
+    return {"n": n, "ok": ok, "ref": [list(p) for p in ref], "fail": [list(p) for p in fail]}
+
+
+def _table(lines):
+    # The table rows of a section, and its lines of losses at the gateway.
+    return [line for line in lines if line.startswith("| ") or line.startswith("Lost")]
+
+
+class Delivery(unittest.TestCase):
+    def runs(self):
+        # Gateway: boot 1 at T0, restarted at 100 s (boot 2). Box 3 has no
+        # journal; relay2's only boot lost its boot record (its first minute
+        # record the baseline).
+        base = [
+            _boot(1, T0, 0),
+            _min(1, 10000, tt=_gw_tt([_tt_row(1, 3, 3, latency=(3, 100, 300, 400))])),
+            _min(
+                1,
+                20000,
+                tt=_gw_tt(
+                    [
+                        _tt_row(1, 5, 6, (1, 0, 0, 0, 1), (2, 200, 500, 900)),
+                        _tt_row(3, 2, 2, latency=(2, 50, 60, 70)),
+                    ]
+                ),
+            ),
+            _min(
+                1,
+                30000,
+                tt=_gw_tt(
+                    [
+                        _tt_row(1, 8, 10, (1, 1, 0, 0, 1), (3, 150, 250, 300)),
+                        _tt_row(3, 4, 4, (0, 0, 1, 0, 1)),
+                    ],
+                    mal=1,
+                ),
+            ),
+        ]
+        again = [
+            _boot(2, T0 + 100000, 0),
+            _min(
+                2, 10000, tt=_gw_tt([_tt_row(1, 2, 3, (0, 0, 0, 1, 1), (2, 400, 800, 1000))], q=2)
+            ),
+        ]
+        relay1 = [
+            [
+                _boot(1, T0, 1),
+                _min(1, 10000, tt=_own(3, 3)),
+                _min(1, 20000, tt=_own(6, 5, ref=[(-2, 1)])),
+                _min(1, 30000, tt=_own(10, 9, ref=[(-2, 1)], fail=[(3, 1)])),
+            ],
+            [_boot(2, T0 + 60000, 1), _min(2, 10000, tt=_own(6, 6, fail=[(3, 1), (5, 2)]))],
+        ]
+        relay2 = [
+            _record(4, 40000, "clock", {"utc": T0 + 40000}),
+            _min(4, 50000, tt=_own(20, 20)),
+            _min(4, 60000, tt=_own(24, 23, fail=[(3, 1)])),
+        ]
+        return {0: [base, again], 1: relay1, 2: [relay2]}
+
+    def test_figures(self):
+        marks = [field.mark(T0 + 15000, "phase a"), field.mark(T0 + 105000, "phase b")]
+        f = field.build(_boards_of(self.runs()), marks=marks)
+        lines = field.delivery(f)
+        self.assertEqual(lines[0][:13], "Gateway side ")
+        self.assertEqual(
+            _table(lines),
+            [
+                "| box | phase | received | expected | share | duplicates | reordered | late"
+                " | stale | node boots |",
+                # Phase a: the increase from the record of 10 s to that of
+                # 30 s; phase b: the gateway's second boot.
+                "| relay1 (1) | a | 5 | 7 | 71.4 % | 1 | 1 | 0 | 0 | 0 |",
+                "| relay1 (1) | b | 2 | 3 | 66.7 % | 0 | 0 | 0 | 1 | 1 |",
+                "| relay1 (1) | all | 10 | 13 | 76.9 % | 1 | 1 | 0 | 1 | 2 |",
+                "| box 3 | a | 4 | 4 | 100.0 % | 0 | 0 | 1 | 0 | 1 |",
+                "| box 3 | b | 0 | 0 | - | 0 | 0 | 0 | 0 | 0 |",
+                "| box 3 | all | 4 | 4 | 100.0 % | 0 | 0 | 1 | 0 | 1 |",
+                "Lost at the gateway: 1 malformed, 2 queue overflows, 0 beyond its node bound.",
+                "| box | submitted | accepted | refused | failed | not seen by the gateway |",
+                # Relay1: 16 submitted over its two boots, 13 expected by the gateway.
+                "| relay1 (1) | 16 | 15 | 1 (-2 x1) | 4 (3 x2, 5 x2) | 3 |",
+                "| relay2 (2) | 4 | 3 | 0 | 1 (3 x1) | - |",
+                "| box | samples | periods | median of the period medians (ms) | highest p90 (ms)"
+                " | max (ms) |",
+                "| relay1 (1) | 10 | 4 | 150 | 800 | 1000 |",
+                "| box 3 | 2 | 1 | 50 | 60 | 70 |",
+            ],
+        )
+
+    def test_increase(self):
+        f = field.build(_boards_of(self.runs()))
+        get = field.row_of(1)
+        self.assertEqual(
+            field.increase(f.boots[0], get, T0 + 10000, T0 + 29999),
+            {
+                "received": 2,
+                "expected": 3,
+                "duplicates": 1,
+                "reordered": 0,
+                "late": 0,
+                "stale": 0,
+                "boots": 0,
+            },
+        )
+        self.assertEqual(field.increase(f.boots[0], get, None, T0 + 9999), {})
+        self.assertEqual(field.increase(f.boots[2], field.sent)["submitted"], 4)
+        self.assertEqual(field.increase(f.boots[0], field.sent), {})
+        self.assertEqual(
+            field.delivery(field.build(_boards_of({1: [[_boot(1, T0, 1)]]}))), ["No test traffic."]
+        )
+
+
+class Duty(unittest.TestCase):
+    def test_per_boot(self):
+        # Gateway: a power-on, its window empty at boot; relay1: a boot after
+        # a reset (its window carried over) after one whose boot record was
+        # removed (its first minute record the counters' baseline).
+        base = [_boot(1, T0, 0, reset="power")]
+        for t, dc, link in (
+            (1800000, 9000, {"dw": 0, "ddr": 0}),
+            (3600000, 16200, {"dw": 1, "ddr": 0}),
+            (3610000, 32400, {"dw": 1, "ddr": 0}),
+            (3700000, 20000, {"dw": 2, "ddr": 1}),
+        ):
+            base.append(_min(1, t, dc=dc, link=link))
+        cut = [_record(4, 7100000, "clock", {"utc": T0 - 200000})]
+        cut += [_min(4, 7200000, dc=100, link={"dw": 3}), _min(4, 7260000, dc=200, link={"dw": 5})]
+        relay1 = [_boot(5, T0, 1), _min(5, 60000, dc=3000), _min(5, 70000)]
+        f = field.build(_boards_of({0: [base], 1: [cut, relay1]}))
+        lines = field.duty(f)
+        self.assertTrue("Budget: the profile's, 324000 ms per 3600 s" in lines[0])
+        self.assertEqual(
+            lines[2:],
+            [
+                "| box | boot | reset | max dc (ms) | at (UTC) | of the budget | first hour"
+                " | waits | drops |",
+                "|---|---|---|---|---|---|---|---|---|",
+                # The first hour: the record of t 3600 s, the last within it.
+                "| base (0) | 1 | power | 32400 | 11:00:10 | 10.0 % | 0.45 % | 2 | 1 |",
+                "| relay1 (1) | 4 | - | 200 | 09:59:20 | 0.1 % | - | 2 | 0 |",
+                "| relay1 (1) | 5 | hard | 3000 | 10:01:00 | 0.9 % | ≤ 5.00 % | - | - |",
             ],
         )
 
