@@ -94,6 +94,20 @@ fields are omitted.
   busy_ms, rx_ok, rx_loss, rx_collision, rx_half_duplex, rx_cut,
   sense_count, sense_busy]} of the medium.
 
+**Field traces**: ``tools/field.py`` writes the journals of boxes in
+this format, with optional fields a simulated trace lacks (the viewer
+ignores them or shows them as they are): ``hdr`` ``utc0``, the UTC of
+time 0 (ms since the Unix epoch), and ``name`` of each of its ``nodes``,
+the box's; ``boot`` ``b`` the box's boot number, ``reset`` its reset
+cause (``sily.hw``), ``version``, ``build`` and ``cut`` 1 when the
+journal lost the boot's start (placed at its first line); ``down``
+``how`` also "stop", "fatal" (with ``err``), "unknown" (no next boot to
+tell a power cut from a reset) and "unplaced" (nothing of the box placed
+before its next boot), ``last`` 1 (no end line: placed at the boot's
+last line) and ``unplaced`` (the boots of the box not placed before its
+next one); ``cnt`` names outside `COUNTERS` (the counters of the
+journal's minute records).
+
 **Use**: ``Recorder(net, "run.jsonl")`` before or after adding the boards
 (attached before, it also sees their first boot), then run the network and
 `Recorder.close`. Without editing anything, ``make trace

@@ -90,6 +90,9 @@ The previous Arduino version (v0.1.0) is on branch `arduino` and tag
   boxes at fixed positions by distance, from their journals and the
   walker's GPX track; the boxes' clocks in UTC, a node's through the
   gateway's clock offsets (`--clocks`; CPython 3 or the unix port).
+- `tools/field.py` — field analysis: the journals of several boxes placed
+  on one clock as one trace for `tools/traceview.html`, with a report
+  (`make field`; CPython 3 or the unix port; *Field analysis*).
 - `tools/bench.py` — two-board bench measurements, run from the host over
   the serial ports; results in `docs/measurements.md`.
 - `tools/simbench.py` — simulator benchmark: wall-clock time and digest of
@@ -141,6 +144,7 @@ make configure PORT=/dev/ttyACM0 NETWORK=<file> BOX=<file>  # the box's /config.
 make journal PORT=/dev/ttyACM0 OUT=build/box3  # copy the box's journal, reset it, print the summary
 make sniff PORT=/dev/ttyACM2 OUT=build/sniff/house.txt  # frames a box hears, until Ctrl-C
 make sniff-trace CAPTURE=build/sniff/house.txt NETWORK=<file> BOXES="<files>"  # its trace, check
+make field JOURNALS="build/run/base/journal build/run/box3/journal"  # one trace of the journals
 ```
 
 Host tests use micropython-lib's `unittest` from the MicroPython tree (through
@@ -766,6 +770,43 @@ match occurs by chance about once in 10^5 frames). Without `NETWORK`
 every frame shows as not opened. The converter needs about 5 KB of heap
 per frame (`CAPTURE_HEAP`, default 256M: some 50 000 frames) and about
 3 s per hour of a five-box network.
+
+## Field analysis
+
+`make field JOURNALS="..." [NETWORK=...] [FROM=... TO=...] [OUT=...]`
+(`tools/field.py`, CPython 3) sets the journals of several boxes, each
+read back by `make journal` (`OUT/journal`), on one clock and writes
+them as one trace in the format of `sim/trace.py`, `OUT/field.jsonl`
+(default `build/field`), which `tools/traceview.html` opens: one lane per
+box, named by its address. Each boot is placed as `tools/survey.py`
+places it: a node's by the gateway's clock offsets when it has some,
+else by its own anchors, the gateway's by its anchors (*Application*,
+the field journal). Left out and counted: a boot in safe mode, of
+another network (a key fingerprint other than the gateway's), without
+anchor nor offsets, or wholly outside `FROM`/`TO` (UTC,
+`2026-11-24T19:30:00Z`: the earlier tests a journal still holds). Time 0
+is the earliest placed line, floored to the second; its UTC is the
+header's `utc0`. `NETWORK`, the network file, gives the profile of the
+header's radio figures (default EU 869.525 MHz).
+
+What the trace holds: each boot (reset cause, version, build) and its
+end (`stop`, `fatal`, or without an end line, a power cut or a reset as
+the next boot's reset cause tells, placed at the boot's last line: a
+power cut loses up to `journal.sync_s` of lines before it), the gaps
+where a box has no placed line, the state of each box (rank, DODAG
+version, preferred parent, parent set, attached) from its events,
+polled once a second, and its minute records, its transmit queue, the
+increase of its counters per minute record (named as in the simulator
+where they are the same), its failed messages, and the links it heard
+(its neighbour rows: present or not, loss as 1 − d_in, RSSI and SNR,
+written on a change of 10 points of d_in or of 3 dB). It lacks what a
+journal does not tell: the frames themselves, receptions, carrier
+sense, backoffs, submissions and deliveries (the viewer's messages
+panel stays empty; a `make sniff` capture shows the frames).
+
+`OUT/field.md`, also printed, reports the trace's span and records,
+per box the boots placed and left out per reason, the lines placed and
+skipped, and the clocks' section of `tools/survey.py --clocks`.
 
 ## Bench
 

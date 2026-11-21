@@ -100,6 +100,20 @@ CAPTURE_HEAP ?= 256M
 CAPTURE_OPTIONS = $(if $(NETWORK),--network $(NETWORK)) \
 	$(if $(filter command line,$(origin OUT)),--out $(OUT))
 
+# Field analysis (`make field`, tools/field.py, CPython 3): the journals
+# JOURNALS (directories `make journal` copied, OUT/journal, one per box)
+# placed on one clock as one trace for tools/traceview.html, field.jsonl,
+# and its report, field.md, also printed, into FIELD_OUT (OUT given on the
+# command line, else build/field); NETWORK, the network file, gives the
+# profile; FROM and TO (UTC, YYYY-MM-DDThh:mm:ssZ) leave out the boots
+# wholly outside them.
+FIELD_OUT = $(if $(filter command line,$(origin OUT)),$(OUT),build/field)
+JOURNALS ?=
+FROM ?=
+TO ?=
+FIELD_OPTIONS = $(if $(NETWORK),--network $(NETWORK)) $(if $(FROM),--from $(FROM)) \
+	$(if $(TO),--to $(TO))
+
 # Top-level entries of src/ copied to the board's filesystem root, from a
 # staged copy without the host's __pycache__ directories (files of the
 # board's root that src/ lacks, /config.json among them, stay). The staged
@@ -200,7 +214,7 @@ TRACE = env MICROPYPATH=$(TEST_PATH) $(MICROPYTHON) -X heapsize=$(TEST_HEAP) too
 
 .PHONY: help check test seeds simbench large sweep sweep-summary campaign-plan \
 	campaign campaign-fetch trace lint push-check firmware flash deploy box-check configure journal \
-	sniff sniff-trace \
+	sniff sniff-trace field \
 	spec spec-quick spec-pass spec-defects spec-calibrate spec-remote spec-remote-fetch
 
 help:
@@ -227,6 +241,8 @@ help:
 	@echo "make sniff PORT=<dev> [OUT=build/sniff/capture.txt]  frames heard by a box, until Ctrl-C"
 	@echo "make sniff-trace [CAPTURE=...] [NETWORK=<file>] [BOXES=\"<files>\"] [OUT=<trace>]  capture"
 	@echo "                          to trace (tools/traceview.html), per box counts, ciphertext check"
+	@echo "make field JOURNALS=\"<dirs>\" [NETWORK=<file>] [FROM=<UTC>] [TO=<UTC>] [OUT=build/field]"
+	@echo "                          the boxes' journals as one trace on one clock, and a report"
 	@echo "make spec                 TLC: every model, each against its expected outcome (full tier)"
 	@echo "make spec-quick           TLC: the models recorded at most QUICK_SECS=60 s (quick tier)"
 	@echo "make spec-pass            TLC: the models that must hold"
@@ -338,6 +354,10 @@ sniff:
 sniff-trace:
 	env MICROPYPATH=$(TEST_PATH) $(MICROPYTHON) -X heapsize=$(CAPTURE_HEAP) tools/capture.py \
 		$(CAPTURE) $(CAPTURE_OPTIONS) $(BOXES)
+
+field:
+	@test -n "$(JOURNALS)" || { echo 'make field JOURNALS="<dirs>" [NETWORK=<file>]'; exit 2; }
+	$(PYTHON) tools/field.py $(FIELD_OPTIONS) --out $(FIELD_OUT) $(JOURNALS)
 
 spec:
 	$(SPEC) all
