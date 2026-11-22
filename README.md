@@ -783,7 +783,7 @@ per frame (`CAPTURE_HEAP`, default 256M: some 50 000 frames) and about
 
 ## Field analysis
 
-`make field JOURNALS="..." [NETWORK=...] [MARKS=...] [FROM=... TO=...] [OUT=...]`
+`make field JOURNALS="..." [NETWORK=...] [MARKS=...] [FROM=... TO=...] [TRACE=...] [OUT=...]`
 (`tools/field.py`, CPython 3) sets the journals of several boxes, each
 read back by `make journal` (`OUT/journal`), on one clock and writes
 them as one trace in the format of `sim/trace.py`, `OUT/field.jsonl`
@@ -815,7 +815,8 @@ where they are the same), its failed messages, and the links it heard
 written on a change of 10 points of d_in or of 3 dB). It lacks what a
 journal does not tell: the frames themselves, receptions, carrier
 sense, backoffs, submissions and deliveries (the viewer's messages
-panel stays empty; a `make sniff` capture shows the frames).
+panel stays empty; a `make sniff` capture shows the frames, merged
+with `TRACE`, below).
 
 Marks: what the operator noted during the test, from the phone's clock,
 in `MARKS`, a file of one `UTC LABEL` per line (blank lines and lines
@@ -835,6 +836,25 @@ on the command line):
 (a phase starts, until the next one or the trace's end) or free text.
 Each goes into the trace as a scenario event (`mark`, and `switch-off`
 for `off`) and into the figures.
+
+A capture's trace, `TRACE` (`make sniff-trace`; `tools/field.py
+--capture`), merges the frames a sniffer heard into the trace: each
+frame and its end on its transmitter's lane, the sniffer's lane with its
+receptions, and the states of a transmitter without journal as its
+frames tell them (a box with a journal keeps its journal's alone: beside
+it, the frames' states would flip its version back and forth). The
+capture's time 0 is placed at its UTC, the header's `utc0` (the
+sniffer's RTC when set, else the host's clock at its start), else the
+UTC its label ends with (a trace converted before `utc0` was written);
+without either the merge is refused (exit status 1). Time 0 of the
+merged trace is then the earliest line of the journals and of the
+capture. The residual is the sniffer's clock against the gateway's: the
+sniffer's RTC (or the host's clock) as set at its start, then its
+crystal (some 90 ms an hour at 25 ppm), against the gateway's RTC and
+anchors, through which the nodes are placed; it is not measured. The
+header takes the capture's radio settings, the boxes of both (the
+journals' names first, then the sniffer) and both labels; `eof` a box's
+counts from its journal, the capture's for the others.
 
 `OUT/field.md`, also printed, reports the trace's span and records,
 then, each section stating the resolution of its times (an event's poll,
@@ -860,7 +880,8 @@ once a second; the minute records' period R):
   record so, after the previous one), in s and in presence periods P
   against that bound, its first test message counted by the gateway, its
   test messages failed around the return and its detaches just after;
-  the restart short, long or mixed by its nodes;
+  with a capture, its first frame heard carrying the new version; the
+  restart short, long or mixed by its nodes;
 - switch-offs of nodes: at an `off` mark (noting the box's journal when
   it goes on after the mark), else inferred for a boot without end line
   (from the later of its last line and the start of the last minute
@@ -868,7 +889,9 @@ once a second; the minute records' period R):
   period after that window); per child of the box then, the times to
   leave it, to be attached and grounded elsewhere, its new parent and its
   test messages failed on the way; the gateway's late and silent alarms
-  for the box (2.5 P and 4.5 P after its last presence received);
+  for the box (2.5 P and 4.5 P after its last presence received); with a
+  capture, a box without `off` mark is off from the end of its last
+  frame heard to one sending period after it;
 - delivery, latency and losses of the test traffic, per node: the
   gateway's counts (received of expected, duplicates, reordered, late,
   stale, node boots) summed over its boots, per phase and over the
@@ -885,6 +908,15 @@ once a second; the minute records' period R):
   budget, the share of time on air over the first hour (an upper bound
   after a reset other than a power-on), the duty-cycle waits and drops
   (0 expected);
+- with a capture, the capture comparison: its time 0 and how it was
+  read, its span and records merged; per box, its frames heard against
+  those it sent (the link's `tf` between the same minute records: the
+  sniffer misses the frames that collide where it is), and its `dc` at
+  each minute record against the time on air of its frames heard in the
+  hour before (from its power-on or its first boot placed, if later), a
+  second left out at each
+  end for the times' residual: `dc` at least that expected (the worst
+  margin, the records below 0);
 - the clocks' section of `tools/survey.py --clocks`, with the boots of
   another address a journal holds.
 

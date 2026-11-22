@@ -654,6 +654,175 @@ class Trace(unittest.TestCase):
             self.assertEqual(str(e.exception), message)
 
 
+SNIFFED = T0 - 1500  # UTC of a capture's time 0, before the journals
+
+
+def _capture(utc0=SNIFFED, label="capture by sniffer spare from 2026-11-18 09:59:58.500 UTC"):
+    """A capture's trace (``tools/capture.py``): frames of box 1 (with a
+    journal), of box 5 (without) and of an unknown transmitter, each with
+    its end, and the states the first two tell; utc0 None: not in the header."""
+    hdr = {"k": "hdr", "i": 0, "t": 0, "fmt": 1, "label": label, "sf": 9}
+    hdr["profile"] = {"id": 1, "name": "EU 869.525 MHz", "hz": 869525000}
+    hdr["air"] = {"bw": 125000, "cr": 5, "preamble": 8, "slot_ms": 206}
+    hdr.update({"budget_ms": 324000, "window_ms": 3600000, "links": []})
+    hdr["nodes"] = [
+        {"n": 0, "a": 0, "kind": "board", "root": True},
+        {"n": 1, "a": 1, "kind": "board", "root": False},
+        {"n": 5, "a": 5, "kind": "board", "root": False},
+        {"n": "sniffer", "kind": "sniffer"},
+        {"n": "unknown", "kind": "sniffer"},
+    ]
+    if utc0 is not None:
+        hdr["utc0"] = utc0
+    rx = [["sniffer", -80, 10]]
+    return [
+        hdr,
+        {
+            "k": "tx",
+            "i": 1,
+            "t": 1000,
+            "n": 1,
+            "e": 1100,
+            "len": 20,
+            "s": 1,
+            "r": 8,
+            "v": 1,
+            "rx": rx,
+        },
+        {"k": "st", "i": 2, "t": 1000, "n": 1, "r": 8, "v": 1},
+        {"k": "end", "i": 3, "t": 1100, "n": 1, "f": ["ok"], "x": 1},
+        {
+            "k": "tx",
+            "i": 4,
+            "t": 4000,
+            "n": 5,
+            "e": 4100,
+            "len": 20,
+            "s": 5,
+            "r": 9,
+            "v": 1,
+            "rx": rx,
+        },
+        {"k": "st", "i": 5, "t": 4000, "n": 5, "r": 9, "v": 1, "p": 0, "at": True},
+        {"k": "end", "i": 6, "t": 4100, "n": 5, "f": ["ok"], "x": 4},
+        {
+            "k": "tx",
+            "i": 7,
+            "t": 7500,
+            "n": "unknown",
+            "e": 7550,
+            "len": 2,
+            "err": "length",
+            "rx": rx,
+        },
+        {"k": "end", "i": 8, "t": 7550, "n": "unknown", "f": ["ok"], "x": 7},
+        {
+            "k": "eof",
+            "i": 9,
+            "t": 7550,
+            "stats": {
+                "1": [1, 100, 0, 0, 0, 0, 0, 0, 0, 0],
+                "5": [1, 100, 0, 0, 0, 0, 0, 0, 0, 0],
+                "unknown": [1, 50, 0, 0, 0, 0, 0, 0, 0, 0],
+                "sniffer": [0, 0, 0, 3, 0, 0, 0, 0, 0, 0],
+            },
+        },
+    ]
+
+
+def _journals():
+    # The gateway's and box 1's, placed by their own anchors.
+    gateway = [
+        _gw_boot(1, 1000, T0 + 1000),
+        _ev(1, 1500, "attach", par=None, rank=0),
+        _record(1, 6000, "stop"),
+    ]
+    node = [
+        _boot(2, 2000, T0 + 2000),
+        _ev(2, 3000, "attach", par=0, rank=8),
+        _record(2, 6000, "stop"),
+    ]
+    return _boards(_gateway([gateway]), _node([node]))
+
+
+class Capture(unittest.TestCase):
+    def test_merged(self):
+        boards = _journals()
+        f = field.build(boards, capture=_capture())
+        # Time 0: the capture's first frame, 500 ms before the journals'
+        # first line, floored to the second; the capture's times 500 ms
+        # earlier in the trace, the journals' 2000 ms later.
+        self.assertEqual((f.utc0, f.last), (T0 - 1000, T0 + 6050))
+        self.assertEqual((f.heard.utc0, f.heard.source), (SNIFFED, "header"))
+        self.assertEqual(
+            [(r["i"], r["k"], r.get("n"), r["t"], r.get("x"), r.get("e")) for r in f.records],
+            [
+                (0, "hdr", None, 0, None, None),
+                (1, "down", 0, 0, None, None),  # nothing of it placed before its boot
+                (2, "down", 1, 0, None, None),
+                (3, "tx", 1, 500, None, 600),
+                (4, "end", 1, 600, 3, None),
+                (5, "boot", 0, 2000, None, None),
+                (6, "st", 0, 2000, None, None),
+                (7, "st", 0, 2500, None, None),
+                (8, "boot", 1, 3000, None, None),
+                (9, "st", 1, 3000, None, None),
+                (10, "tx", 5, 3500, None, 3600),  # the capture's order at one time
+                (11, "st", 5, 3500, None, None),  # of a box without journal: kept
+                (12, "end", 5, 3600, 10, None),
+                (13, "st", 1, 4000, None, None),  # its journal's, not the capture's
+                (14, "down", 0, 7000, None, None),
+                (15, "down", 1, 7000, None, None),
+                (16, "tx", "unknown", 7000, None, 7050),  # after the boxes at one time
+                (17, "end", "unknown", 7050, 16, None),
+                (18, "eof", None, 7050, None, None),
+            ],
+        )
+        self.assertEqual((f.heard.dropped, f.heard.merged), (1, {"tx": 3, "end": 3, "st": 1}))
+        self.assertEqual(f.records[-4]["off"], 50)  # until the trace's end, the capture's
+        hdr = f.records[0]
+        self.assertEqual(
+            [(n["n"], n.get("name")) for n in hdr["nodes"]],
+            [(0, "base"), (1, "box1"), (5, None), ("sniffer", None), ("unknown", None)],
+        )
+        self.assertEqual((hdr["sf"], hdr["air"]["slot_ms"], hdr["utc0"]), (9, 206, T0 - 1000))
+        self.assertEqual(
+            hdr["label"],
+            "journals of base (0), box1 (1) from 2026-11-18 09:59:59.000 UTC;"
+            " capture by sniffer spare from 2026-11-18 09:59:58.500 UTC",
+        )
+        stats = f.records[-1]["stats"]
+        self.assertEqual(sorted(stats), ["0", "1", "5", "sniffer", "unknown"])
+        self.assertEqual((stats["1"], stats["5"][:2]), ([0] * 10, [1, 100]))  # its journal's
+        self.assertEqual((stats["unknown"][:2], stats["sniffer"][3]), ([1, 50], 3))
+        # The capture as read is left as it was.
+        cap = _capture()
+        field.build(boards, capture=cap)
+        self.assertEqual(cap, _capture())
+        lines = field.report(f)
+        self.assertTrue("## Capture comparison" in lines)
+        self.assertFalse("## Capture comparison" in field.report(field.build(boards)))
+
+    def test_aligned_by_the_label(self):
+        boards = _journals()
+        by_header = field.build(boards, capture=_capture())
+        for utc0 in (None, 0):  # none, or not a valid time: the label's
+            f = field.build(boards, capture=_capture(utc0))
+            self.assertEqual((f.heard.utc0, f.heard.source), (SNIFFED, "label"))
+            self.assertEqual(f.records[1:], by_header.records[1:])
+        self.assertEqual(
+            field.capture_utc0({"label": "x from 2026-11-18 10:00:00.250 UTC"}),
+            (T0 + 250, "label"),
+        )
+
+    def test_refused_without_its_utc(self):
+        for label in ("capture by sniffer spare from UTC unknown", "from 2026-11-18 10:00 UTC"):
+            hdr = _capture(None, label)[0]
+            self.assertEqual(field.capture_utc0(hdr), None, label)
+            with self.assertRaises(ValueError):
+                field.build(_journals(), capture=_capture(None, label))
+
+
 class Report(unittest.TestCase):
     def test_lines(self):
         gateway = [_gw_boot(1, 0, T0), _record(1, 3723000, "stop")]
@@ -767,6 +936,36 @@ class CommandLine(unittest.TestCase):
             self.assertEqual(f.read(), "\n".join(printed) + "\n")
         self.assertEqual(printed[0], "# Field analysis")
         self.assertEqual(printed[3][: len("Trace " + out)], "Trace " + out)
+
+    def test_capture(self):
+        out = DIR + "/cli_capture_out"
+        _clear(out)
+        good, unknown, bad = [
+            CLI_DIR + "/" + name for name in ("cap.jsonl", "unknown.jsonl", "bad.jsonl")
+        ]
+        for path, records in (
+            (good, _capture()),
+            (unknown, _capture(None, "capture by sniffer spare from UTC unknown")),
+        ):
+            with open(path, "w") as f:
+                field.write_trace(records, f)
+        with open(bad, "w") as f:
+            f.write('{"k":"hdr","i":0,"t":0,"fmt":1}\n{"k":"tx","i":1\n')
+        status, printed = self._main(["--capture", good, "--out", out, CLI_GATEWAY, CLI_NODE])
+        self.assertEqual(status, 0)
+        with open(out + "/field.jsonl") as f:
+            records = [json.loads(line) for line in f.read().splitlines()]
+        boards = survey.load_boards([CLI_GATEWAY, CLI_NODE])
+        self.assertEqual(records, field.build(boards, capture=_capture()).records)
+        self.assertTrue("## Capture comparison" in printed)
+        for path, message in (
+            (unknown, unknown + ": no UTC of its time 0 (header utc0 or label)"),
+            (bad, bad + " line 2: not a trace record"),
+            (CLI_DIR + "/file", CLI_DIR + "/file line 1: not a trace record"),
+            (CLI_DIR + "/none.jsonl", CLI_DIR + "/none.jsonl: cannot read"),
+        ):
+            status, printed = self._main(["--capture", path, "--out", out, CLI_GATEWAY])
+            self.assertEqual((status, printed), (1, ["field: " + message]), path)
 
     def test_usage_errors(self):
         for args, message in (

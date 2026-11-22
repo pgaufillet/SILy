@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Field analysis: the journals of several boxes as one trace, and a report.
 
-    tools/field.py [--network NETWORK] [--mark UTC=LABEL]... [--marks FILE]
-        [--from UTC] [--to UTC] [--out DIR] JOURNAL_DIR...
+    tools/field.py [--capture TRACE] [--network NETWORK] [--mark UTC=LABEL]...
+        [--marks FILE] [--from UTC] [--to UTC] [--out DIR] JOURNAL_DIR...
 
 Runs on CPython 3 and on the MicroPython unix port: nothing of
 ``mesh.link``, ``sim`` or ``tools/capture.py`` is imported (their AES is
@@ -12,6 +12,8 @@ MicroPython's). Inputs:
   (``OUT/journal``), one per box; the box (address, name, role) is the one
   of its last ``boot`` record (``tools/survey.py``, `survey.board`: its
   boots under another address, before a configuration, left out).
+- TRACE: the trace of a capture (``make sniff-trace``,
+  ``tools/capture.py``), JSON Lines merged into the trace (below).
 - NETWORK: the network file ``make configure`` takes (``tools/box.py``),
   read for its ``profile`` alone (default 1, EU 869.525 MHz, as
   ``sily.config``): the radio figures of the trace's header.
@@ -101,6 +103,26 @@ and reports, the clock lines. Times are those of the lines: a minute
 record's when it was built, at the end of the window it covers (its
 counters' increase over that window), an event's at its poll.
 
+With a capture (`read_capture`, `build`), its frames join the trace. Its
+time 0 is placed at the UTC of its header (``utc0``, else the end of its
+label, ``... from YYYY-MM-DD hh:mm:ss.mmm UTC``, `capture_utc0`; without
+either the merge is refused), its times (``t``, a frame's ``e``) moved
+into the trace's, whose time 0 is then the earliest line of the journals
+and of the capture, floored to the second. The residual is the
+sniffer's clock (its RTC, else the host's clock, at its start, then its
+crystal) against the gateway's. From the capture: ``tx`` and ``end``
+(``x`` renumbered with its ``tx``), and the ``st`` of a transmitter
+without journal (a box's own would flip its version back and forth
+beside its journal's); ``boot``, ``fail``, ``cnt``, ``q`` and ``link``
+from the journals alone. Records of one time: the boxes' by address, the
+capture's in its order, then the marks. Header (`merged_header`):
+``nodes`` the journals' boxes, then the capture's others (a transmitter
+without journal, the sniffer, "unknown"); ``sf``, ``profile``, ``air``,
+``budget_ms``, ``window_ms`` the capture's (the radio's settings);
+``label`` both, joined. ``eof`` ``stats``: a box's of its journal, the
+capture's (frames heard, their time on air; the sniffer's receptions)
+for the others.
+
 Report (``OUT/field.md``, also printed, `report`): the trace's span and
 records, then its sections (`SECTIONS`), each stating the resolution of
 its times (an event's poll, once a second; R, the minute records' period,
@@ -136,8 +158,10 @@ their median spacing):
   and in P, the gateway's presence period, against its bound; the first
   minute record of the gateway's new boot counting a test message of it
   received; its test messages failed from 2 P before to 7 P after
-  T_back; its detaches in the 2 P after. The restart is short, long or
-  mixed by the bounds of its nodes (unknown without one);
+  T_back; its detaches in the 2 P after; with a capture, its first frame
+  heard carrying the new version (`first_frame`: its start, the
+  sniffer's clock). The restart is short, long or mixed by the bounds of
+  its nodes (unknown without one);
 - switch-offs (`switch_offs`) of nodes (a gateway's are its restarts): an
   ``off`` mark (noting the box's lines after it, if any), else a placed
   boot without end line. T_off: the mark;
@@ -152,7 +176,9 @@ their median spacing):
   after the hold), else until the box is back (its next boot or ``on``
   mark) or the trace's end; the gateway's alarms for the box, late and
   silent (``sily.nodes``: 2.5 P and 4.5 P after its last presence
-  received);
+  received); with a capture, T_off of a box without mark: from the end
+  of its last frame heard (or its last line, the later) to one sending
+  period after it, when the capture goes on beyond that;
 - delivery, latency and losses of the test traffic (`delivery`,
   ``sily.traffic``), per node: the gateway's rows (`DELIVERY`: received,
   expected, duplicates, reordered, late, stale, node boots), totals since
@@ -185,6 +211,11 @@ their median spacing):
   boot of the link's ``dw`` (a ready queue waiting for the window to
   release airtime) and ``ddr`` (reports dropped for the allowance), 0
   expected;
+- capture comparison (`comparison`), with a capture only: its label, the
+  UTC of its time 0 and where it was read, its span and records merged;
+  per box with journal, the frames heard against those sent
+  (`frames_sent`) and its ``dc`` against the time on air of its frames
+  heard (`airtime_margins`: ``dc`` is expected at least that);
 - clocks (``tools/survey.py``, `survey.clock_lines`).
 
 OUT: ``--out``, default ``build/field``, created when missing. Exit
@@ -212,8 +243,8 @@ from sily import record, traffic, utc  # noqa: E402
 from tools import journal_summary, survey  # noqa: E402
 
 USAGE = (
-    "usage: field.py [--network NETWORK] [--mark UTC=LABEL]... [--marks FILE]"
-    " [--from UTC] [--to UTC] [--out DIR] JOURNAL_DIR..."
+    "usage: field.py [--capture TRACE] [--network NETWORK] [--mark UTC=LABEL]..."
+    " [--marks FILE] [--from UTC] [--to UTC] [--out DIR] JOURNAL_DIR..."
 )
 OUT = "build/field"
 # sim.trace.FORMAT and mesh.link.PRESENCE_FRAME (bytes of a presence frame),
@@ -273,6 +304,11 @@ FAILS_BEFORE = 2
 FAILS_AFTER = 7
 DETACHES_AFTER = 2
 HOLD = 2
+# A capture against the journals (`airtime_margins`): its frames within EDGE_MS
+# of either end of a duty-cycle window left out, for the residual of its times
+# against the journals'.
+EDGE_MS = 1000
+LABEL_UTC = 23  # characters of ``YYYY-MM-DD hh:mm:ss.mmm`` (`utc.text`)
 
 
 # --- Placement ---------------------------------------------------------------------------
@@ -607,7 +643,9 @@ class Field:
     reports, ``period`` P (ms, the
     ``presence_s`` of the gateway's first placed boot record, else of
     another box's; None without one), ``minute`` R (ms, the median spacing
-    of the minute records; None without two).
+    of the minute records; None without two); ``heard``: the capture
+    merged (`heard_of`), None without one. With a capture, ``utc0`` and
+    ``last`` span its records too.
     """
 
     def __init__(self, boards, boots, counts, marks=()):
@@ -623,12 +661,63 @@ class Field:
         self.reports = []
         self.period = None
         self.minute = None
+        self.heard = None
 
 
-def build(boards, profile=None, start=None, stop=None, marks=()):
+class Heard:
+    """A capture merged into a trace (`heard_of`): ``utc0`` the UTC of its
+    time 0, ``source`` where it was read ("header" or "label",
+    `capture_utc0`), ``label`` its header's, ``lo`` and ``hi`` the UTC of
+    its first record after the header (None without one) and of its last,
+    ``frames`` {transmitter: [(start, end, version)]} by start, UTC of its
+    ``tx`` records (``t``, ``e``) and the DODAG version of their header
+    (``v``, None when it does not decode); ``merged`` {kind: records
+    merged}, ``dropped`` its ``st`` of boxes with journal left out."""
+
+    def __init__(self):
+        self.utc0 = None
+        self.source = None
+        self.label = None
+        self.lo = None
+        self.hi = None
+        self.frames = {}
+        self.merged = {}
+        self.dropped = 0
+
+
+def heard_of(capture):
+    """Return the `Heard` of the records of a capture trace (`read_capture`);
+    ValueError when its time 0 has no UTC (`capture_utc0`)."""
+    hdr = capture[0]
+    found = capture_utc0(hdr)
+    if found is None:
+        raise ValueError("capture without the UTC of its time 0 (header utc0 or label)")
+    h = Heard()
+    h.utc0, h.source = found
+    h.label = hdr.get("label")
+    times = [r["t"] for r in capture[1:] if r["k"] != "eof"]
+    if times:
+        h.lo = h.utc0 + min(times)
+    if len(capture) > 1:
+        h.hi = h.utc0 + max([r["t"] for r in capture[1:]])
+    for r in capture[1:]:
+        if r["k"] == "tx":
+            end = r.get("e") if r.get("e") is not None else r["t"]
+            frame = (h.utc0 + r["t"], h.utc0 + end, r.get("v"))
+            h.frames.setdefault(r.get("n"), []).append(frame)
+    for n in h.frames:
+        frames = h.frames[n]
+        order = sorted(range(len(frames)), key=lambda k: (frames[k][0], k))
+        h.frames[n] = [frames[k] for k in order]
+    return h
+
+
+def build(boards, profile=None, start=None, stop=None, marks=(), capture=None):
     """Return the `Field` of boards ({address: `survey.board`}) under the
     regional profile (a ``mesh.profile.Profile``, default EU 869), the boots
-    outside [start, stop] (UTC ms, None: unbounded) left out; marks: `mark`."""
+    outside [start, stop] (UTC ms, None: unbounded) left out; marks: `mark`;
+    capture: the records of a capture trace (`read_capture`) merged into
+    the trace (module documentation), ValueError when its time 0 has no UTC."""
     if profile is None:
         profile = profiles.get(profiles.EU_869)
     boots, counts = place(boards, start, stop)
@@ -636,12 +725,17 @@ def build(boards, profile=None, start=None, stop=None, marks=()):
     field = Field(boards, boots, counts, [marks[k] for k in order])
     field.profile = profile
     _figures(field)
+    h = heard_of(capture) if capture is not None else None
     firsts = [b[0]["lines"][0][0] for b in boots.values() if b]
     if not firsts:
         return field
     earliest = min(firsts)
-    field.utc0 = earliest - earliest % 1000
     field.last = max([b[-1]["lines"][-1][0] for b in boots.values() if b])
+    if h is not None and h.lo is not None:
+        earliest = min(earliest, h.lo)
+        field.last = max(field.last, h.hi)
+    field.utc0 = earliest - earliest % 1000
+    field.heard = h
     keyed = []
     stats = {}
     addresses = sorted(boards)
@@ -650,26 +744,79 @@ def build(boards, profile=None, start=None, stop=None, marks=()):
         recs, stats[str(n)] = box_records(n, boots[n], field.utc0, earliest, field.last)
         for seq in range(len(recs)):
             keyed.append(((recs[seq]["t"], rank, seq), recs[seq]))
+    sniffed = len(addresses)  # the capture's rank, after the boxes
+    if h is not None:
+        keyed.extend(_captured(capture, h, h.utc0 - field.utc0, boards, sniffed))
     seq = 0
-    for m in field.marks:  # after the boxes' records of the same time
+    for m in field.marks:  # after the boxes' and the capture's records of the same time
         if field.utc0 <= m["utc"] <= field.last:
             t = m["utc"] - field.utc0
             keyed.append(
-                ((t, len(addresses), seq), {"k": "scn", "t": t, "what": "mark", "arg": m["label"]})
+                ((t, sniffed + 1, seq), {"k": "scn", "t": t, "what": "mark", "arg": m["label"]})
             )
             if m["kind"] == "off":
                 rec = {"k": "scn", "t": t, "what": "switch-off", "arg": m["arg"]}
-                keyed.append(((t, len(addresses), seq + 1), rec))
+                keyed.append(((t, sniffed + 1, seq + 1), rec))
             seq += 2
     keyed.sort(key=lambda item: item[0])  # explicit key: MicroPython's sort is not stable
-    records = [header(boards, boots, profile, field.utc0)]
-    for _, rec in keyed:
+    hdr = header(boards, boots, profile, field.utc0)
+    if h is not None:
+        hdr = merged_header(hdr, capture[0])
+    records = [hdr]
+    renumbered = {}  # the capture's index -> the trace's
+    for key, rec in keyed:
+        if key[1] == sniffed:
+            renumbered[rec["i"]] = len(records)
         rec["i"] = len(records)
         records.append(rec)
+    for key, rec in keyed:
+        if key[1] == sniffed and rec["k"] == "end":
+            rec["x"] = renumbered.get(rec.get("x"))
+    if h is not None and capture[-1]["k"] == "eof":
+        cap_stats = capture[-1].get("stats") or {}
+        for name in cap_stats:
+            if name not in stats:
+                stats[name] = cap_stats[name]
     end = field.last - field.utc0
     records.append({"k": "eof", "i": len(records), "t": end, "stats": stats})
     field.records = records
     return field
+
+
+def _captured(capture, h, shift, boards, rank):
+    # [(key, record)] of the capture's records merged into the trace, their
+    # times moved by shift (ms), copies; counts them in h (`Heard`).
+    out = []
+    for seq in range(1, len(capture)):
+        r = capture[seq]
+        kind = r["k"]
+        if kind == "st" and r.get("n") in boards:
+            h.dropped += 1
+            continue
+        if kind not in ("tx", "end", "st"):
+            continue
+        r = dict(r)
+        r["t"] += shift
+        if r.get("e") is not None:
+            r["e"] += shift
+        h.merged[kind] = h.merged.get(kind, 0) + 1
+        out.append(((r["t"], rank, seq), r))
+    return out
+
+
+def merged_header(hdr, capture_hdr):
+    """Return the header hdr (`header`) with the capture's of header
+    capture_hdr: its ``nodes`` not in hdr after hdr's, its radio fields,
+    both labels."""
+    out = dict(hdr)
+    for key in ("sf", "profile", "air", "budget_ms", "window_ms"):
+        if key in capture_hdr:
+            out[key] = capture_hdr[key]
+    known = [node["n"] for node in hdr["nodes"]]
+    others = [node for node in capture_hdr.get("nodes") or () if node.get("n") not in known]
+    out["nodes"] = list(hdr["nodes"]) + others
+    out["label"] = "%s; %s" % (hdr["label"], capture_hdr.get("label") or "a capture")
+    return out
 
 
 def write_trace(records, out):
@@ -679,6 +826,59 @@ def write_trace(records, out):
         head = '{"k":"%s","i":%d,"t":%s' % (rec.pop("k"), rec.pop("i"), json.dumps(rec.pop("t")))
         rest = json.dumps(rec, separators=(",", ":"))
         out.write(head + ("," + rest[1:] if len(rest) > 2 else "}") + "\n")
+
+
+# --- Capture -----------------------------------------------------------------------------
+
+
+def capture_utc0(hdr):
+    """Return (UTC, source) of time 0 of a capture trace's header hdr: its
+    ``utc0`` (source "header"), else the UTC its label ends with (``...
+    from YYYY-MM-DD hh:mm:ss.mmm UTC``, ``tools/capture.py``; source
+    "label"); None without either."""
+    ms = hdr.get("utc0")
+    if type(ms) is int and utc.valid(ms) is not None:
+        return ms, "header"
+    label = hdr.get("label")
+    if not isinstance(label, str) or not label.endswith(" UTC") or len(label) < LABEL_UTC + 4:
+        return None
+    text = label[-LABEL_UTC - 4 : -4]
+    try:
+        ms = survey.parse_time(text.replace(" ", "T") + "Z")
+    except ValueError:
+        return None
+    return (ms, "label") if utc.valid(ms) is not None else None
+
+
+def read_capture(path):
+    """Return the records of the capture trace at path (JSON Lines,
+    ``tools/capture.py``), its header first; ValueError naming the file
+    when it cannot be read, a line is not a record (JSON with ``k``, ``i``
+    and ``t``), it does not start with a header of format `FORMAT`, or its
+    time 0 has no UTC (`capture_utc0`)."""
+    try:
+        with open(path) as f:
+            text = f.read()
+    except OSError:
+        raise ValueError("%s: cannot read" % path) from None
+    records = []
+    lines = text.split("\n")
+    for k in range(len(lines)):
+        if not lines[k].strip():
+            continue
+        try:
+            r = json.loads(lines[k])
+        except ValueError:
+            r = None
+        ok = isinstance(r, dict) and isinstance(r.get("k"), str)
+        if not ok or type(r.get("i")) is not int or type(r.get("t")) is not int:
+            raise ValueError("%s line %d: not a trace record" % (path, k + 1))
+        records.append(r)
+    if not records or records[0]["k"] != "hdr" or records[0].get("fmt") != FORMAT:
+        raise ValueError("%s: not a trace of format %d" % (path, FORMAT))
+    if capture_utc0(records[0]) is None:
+        raise ValueError("%s: no UTC of its time 0 (header utc0 or label)" % path)
+    return records
 
 
 # --- Marks -------------------------------------------------------------------------------
@@ -1018,8 +1218,9 @@ def offs(field):
     """Return the switch-offs of nodes, by time: [{``n`` the address,
     ``lo``, ``hi`` (UTC bounds of T_off, hi None: no upper bound), ``how``
     ("mark", else the boot's end, `place`), ``last`` (the last line of its
-    boot, of a mark the box's boot up then; None without one)}] (module
-    documentation)."""
+    boot, of a mark the box's boot up then; None without one), and
+    ``frame``, the end of its last frame heard, when the capture placed
+    T_off}] (module documentation)."""
     found = {}  # (address, boot index or -1 - mark index) -> switch-off
     for address in sorted(field.boots):
         boots = field.boots[address]
@@ -1030,14 +1231,22 @@ def offs(field):
             last = boot["lines"][-1][0]
             stop = boots[k + 1]["lines"][0][0] if k + 1 < len(boots) else None
             lo, hi = last, None
-            window = _heard(field, address, boot["lines"][0][0], stop)
             period = _sending(boot, field.period)
+            frame = last_frame(field, address, boot["lines"][0][0], stop)
+            if frame is not None and (period is None or frame[1] + period > field.heard.hi):
+                frame = None  # the capture ended before the box's next frame was due
+            if frame is not None:
+                window = (frame[1], frame[1])  # its last frame heard ends
+            else:
+                window = _heard(field, address, boot["lines"][0][0], stop)
             if window is not None:
                 lo = max(last, window[0])
                 if period is not None and window[1] + period >= lo:
                     hi = window[1] + period
-            found[(address, k)] = {"n": address, "lo": lo, "hi": hi, "how": boot["how"]}
-            found[(address, k)]["last"] = last
+            off = {"n": address, "lo": lo, "hi": hi, "how": boot["how"], "last": last}
+            if frame is not None:
+                off["frame"] = frame[1]
+            found[(address, k)] = off
     for j in range(len(field.marks)):
         m = field.marks[j]
         if m["kind"] != "off" or m["arg"] == survey.GATEWAY:
@@ -1173,6 +1382,119 @@ def _last_presence(field, address, before):
         if origin == address:
             found = at
     return found
+
+
+def _frames(field, address, lo, hi):
+    # The frames (`Heard`) of address the capture holds starting within [lo,
+    # hi) (hi None: no bound), by start; none without a capture.
+    if field.heard is None:
+        return []
+    frames = field.heard.frames.get(address, ())
+    return [f for f in frames if f[0] >= lo and (hi is None or f[0] < hi)]
+
+
+def first_frame(field, address, lo, hi, version):
+    """Return (start, end) in UTC of the first frame of address the capture
+    holds starting within [lo, hi) (hi None: no bound) with DODAG version
+    version in its header; None without one."""
+    for start, end, v in _frames(field, address, lo, hi):
+        if v == version:
+            return start, end
+    return None
+
+
+def last_frame(field, address, lo, hi):
+    """Return (start, end) in UTC of the last frame of address the capture
+    holds starting within [lo, hi) (hi None: no bound); None without one."""
+    frames = _frames(field, address, lo, hi)
+    return frames[-1][:2] if frames else None
+
+
+def frames_sent(field, address):
+    """Return (heard, sent) of box address over the capture's span: per
+    placed boot, sent the increase of its frames sent (the link's ``tf``)
+    from its first minute record (its boot record, 0 then) to its last
+    within the capture's first and last records, heard its frames the
+    capture holds starting within the same times; None without a capture or
+    without two such records."""
+    h = field.heard
+    if h is None or h.lo is None:
+        return None
+    found = None
+    for boot in field.boots.get(address, ()):
+        points = [] if boot["cut"] else [(boot["lines"][0][0], 0)]
+        for ms, r in boot["lines"]:
+            link = r.get("link") if r["k"] == "min" else None
+            if isinstance(link, dict) and link.get("tf") is not None:
+                points.append((ms, link["tf"]))
+        points = [p for p in points if h.lo <= p[0] <= h.hi]
+        if len(points) < 2:
+            continue
+        (a, before), (b, after) = points[0], points[-1]
+        heard = len([f for f in h.frames.get(address, ()) if a < f[0] <= b])
+        found = found or [0, 0]
+        found[0] += heard
+        found[1] += after - before
+    return None if found is None else tuple(found)
+
+
+def _upto(frames, ms):
+    # The number of frames (by start) starting at or before ms.
+    lo, hi = 0, len(frames)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if frames[mid][0] <= ms:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+
+def _window_starts(boots):
+    # UTC of the boots of a box that start its duty-cycle window afresh: the
+    # first placed, a power-on, one whose boot record is lost or that follows
+    # boots not placed (their causes unknown).
+    out = []
+    for k in range(len(boots)):
+        boot = boots[k]
+        reset = None if boot["cut"] else boot["lines"][0][1].get("reset")
+        if k == 0 or reset in (None, "power") or boots[k - 1]["unplaced"]:
+            out.append(boot["lines"][0][0])
+    return out
+
+
+def airtime_margins(field, address):
+    """Return (minute records, worst margin, its UTC, below) of box address
+    against the capture: per minute record with ``dc`` within the capture's
+    span, at U, ``dc`` minus the time on air of the box's frames heard
+    starting within [max(U - window, S) + `EDGE_MS`, U - `EDGE_MS`] (window:
+    the profile's, which ``dc`` holds at least; S: the last start of the
+    window before U, `_window_starts`); below: the records whose margin is
+    under 0 (none expected); None without a capture or without such a record."""
+    h = field.heard
+    if h is None or h.lo is None:
+        return None
+    boots = field.boots.get(address, ())
+    starts = _window_starts(boots)
+    window = field.profile.window_ms()
+    frames = h.frames.get(address, ())
+    sums = [0]  # sums[k]: the time on air of the frames before the k-th
+    for start, end, _ in frames:
+        sums.append(sums[-1] + end - start)
+    count = below = 0
+    worst = None
+    for boot in boots:
+        for ms, r in boot["lines"]:
+            if r["k"] != "min" or r.get("dc") is None or not h.lo <= ms <= h.hi:
+                continue
+            begin = max([ms - window] + [s for s in starts if s <= ms]) + EDGE_MS
+            air = sums[_upto(frames, ms - EDGE_MS)] - sums[_upto(frames, begin - 1)]
+            margin = r["dc"] - air
+            count += 1
+            below += margin < 0
+            if worst is None or margin < worst[0]:
+                worst = (margin, ms)
+    return None if worst is None else (count, worst[0], worst[1], below)
 
 
 # --- Report ------------------------------------------------------------------------------
@@ -1374,6 +1696,11 @@ def restarts(field):
         " failed from %d P before to %d P after the return, detaches in the %d P after it."
         % (SHORT_BOUND, LONG_BOUND, FAILS_BEFORE, FAILS_AFTER, DETACHES_AFTER)
     ]
+    if field.heard is not None:
+        lines[0] += (
+            " First frame: the node's first frame heard carrying the gateway's new version, its"
+            " start (the capture's times: the sniffer's clock, Capture comparison)."
+        )
     for k in returns:
         boot = gateway[k]
         back = boot["lines"][0][0]
@@ -1417,6 +1744,13 @@ def restarts(field):
             cells.append("-" if got is None else _interval(got[0] - back, got[1] - back))
             cells.append(_count(field, address, "fail", lo, hi, traffic.PORT))
             cells.append(_count(field, address, "detach", back, back + DETACHES_AFTER * period))
+            if field.heard is not None:
+                got = None if new is None else first_frame(field, address, back, stop, new)
+                cells.append(
+                    "-"
+                    if got is None
+                    else "%.1f (%.2f P)" % ((got[0] - back) / 1000, (got[0] - back) / period)
+                )
             rows.append("| " + " | ".join(["%s" % c for c in cells]) + " |")
         kind = "mixed" if len(kinds) > 1 else (kinds[0] if kinds else None)
         mark = _off_mark(field, survey.GATEWAY, gateway[k - 1]["lines"][0][0], back)
@@ -1436,14 +1770,13 @@ def restarts(field):
             ]
         )
         if rows:
-            lines.extend(
-                [
-                    "",
-                    "| box | attached at return | bound (P) | settled (s) | settled (P)"
-                    " | within bound | delivered (s) | test messages failed | detaches |",
-                    "|---|---|---|---|---|---|---|---|---|",
-                ]
+            head = (
+                "| box | attached at return | bound (P) | settled (s) | settled (P)"
+                " | within bound | delivered (s) | test messages failed | detaches |"
             )
+            if field.heard is not None:
+                head += " first frame (s) |"
+            lines.extend(["", head, "|" + "---|" * (head.count("|") - 1)])
             lines.extend(rows)
     return lines
 
@@ -1462,22 +1795,29 @@ def switch_offs(field):
         " silent states of the box, %.1f P and %.1f P after its last presence received."
         % (OK_HALVES / 2, LATE_HALVES / 2)
     ]
+    if field.heard is not None:
+        lines[0] += (
+            " With the capture, T_off without mark: from the end of the box's last frame heard"
+            " (or its last line, the later) to one sending period after it, when the capture"
+            " goes on beyond that (the capture's times: the sniffer's clock)."
+        )
     for off in found:
         x, lo, hi = off["n"], off["lo"], off["hi"]
         name = _label(x, field.boards) if x in field.boards else "box %s" % x
+        how = off["how"] + ("; its last frame heard" if "frame" in off else "")
         if off["how"] == "mark":
             head = "%s off at %s (mark" % (name, _when(field, lo))
             if off["last"] is not None and off["last"] > lo:  # the journal says otherwise
                 head += ", its journal going on to " + _clock(off["last"])
             head += ")"
         elif hi is None:
-            head = "%s off after %s (no end line, %s)" % (name, _when(field, lo), off["how"])
+            head = "%s off after %s (no end line, %s)" % (name, _when(field, lo), how)
         else:
             head = "%s off between %s and %s (no end line, %s)" % (
                 name,
                 _when(field, lo),
                 _clock(hi),
-                off["how"],
+                how,
             )
         back = _back(field, x, lo)
         presence = _last_presence(field, x, back)
@@ -1685,8 +2025,81 @@ def duty(field):
     return lines
 
 
-# Sections of the report, in order: (title, function(`Field`) -> lines); the
-# figures' sections between the marks and the clocks.
+def comparison(field):
+    """Return the lines of the capture comparison's section (module
+    documentation), None without a capture."""
+    h = field.heard
+    if h is None:
+        return None
+    merged = ", ".join(["%s %d" % (k, h.merged[k]) for k in sorted(h.merged)]) or "none"
+    lines = [
+        "Capture: %s. Its time 0: %s UTC (its %s), t %.1f s of the trace."
+        % (
+            h.label,
+            utc.text(h.utc0),
+            "header's utc0" if h.source == "header" else "label",
+            (h.utc0 - field.utc0) / 1000,
+        ),
+        "Its records merged: %s; its states of boxes with journal left out: %d."
+        % (merged, h.dropped),
+    ]
+    if h.lo is None:
+        lines.append("No frame heard.")
+        return lines
+    lines[-1] += " Its span: %s to %s." % (_when(field, h.lo), _when(field, h.hi))
+    others = [n for n in h.frames if n not in field.boards]
+    if others:
+        cells = ["%s (%d)" % (n, len(h.frames[n])) for n in sorted(others, key=str)]
+        lines.append("Transmitters without journal (frames heard): %s." % ", ".join(cells))
+    lines.extend(
+        [
+            "",
+            "Times: the capture's are the sniffer's clock (its RTC, else the host's clock, at its"
+            " start, then its crystal: some 90 ms an hour at 25 ppm), the journals' the gateway's"
+            " (its RTC and anchors; the nodes through its clock offsets); their difference, the"
+            " residual, is not measured here.",
+            "",
+            "Frames: per box and boot, those sent (the link's tf) from its first minute record (or"
+            " boot record) to its last within the capture's span, against those heard starting"
+            " between them; a frame near either end may count on one side only.",
+            "",
+            "| box | frames heard | frames sent | heard of sent |",
+            "|---|---|---|---|",
+        ]
+    )
+    for address in sorted(field.boards):
+        got = frames_sent(field, address)
+        if got is None:
+            lines.append(_cells([_name(field, address), "-", "-", "-"]))
+            continue
+        share = "-" if not got[1] else "%.1f %%" % (100 * got[0] / got[1])
+        lines.append(_cells([_name(field, address), got[0], got[1], share]))
+    lines.extend(
+        [
+            "",
+            "Duty cycle: per minute record with dc within the capture's span, at U, dc minus the"
+            " time on air of the box's frames heard starting from %d s after the later of U - %d s"
+            " and the start of its window (its first placed boot, a power-on, a boot whose cause"
+            " is unknown) to %d s before U: at least 0 expected (dc holds at least the window"
+            " before U, each frame's computed time on air or longer; the sniffer misses frames,"
+            " never adds one). The worst margin, its time, the records below 0."
+            % (EDGE_MS // 1000, field.profile.window_ms() // 1000, EDGE_MS // 1000),
+            "",
+            "| box | minute records | worst margin (ms) | at (UTC) | below 0 |",
+            "|---|---|---|---|---|",
+        ]
+    )
+    for address in sorted(field.boards):
+        got = airtime_margins(field, address)
+        if got is None:
+            lines.append(_cells([_name(field, address), 0, "-", "-", "-"]))
+            continue
+        lines.append(_cells([_name(field, address), got[0], got[1], _clock(got[2]), got[3]]))
+    return lines
+
+
+# Sections of the report, in order: (title, function(`Field`) -> lines, None:
+# no section); the figures' sections between the marks and the clocks.
 SECTIONS = (
     ("Inputs", inputs),
     ("Marks", mark_lines),
@@ -1695,6 +2108,7 @@ SECTIONS = (
     ("Switch-offs", switch_offs),
     ("Delivery, latency and losses", delivery),
     ("Duty cycle", duty),
+    ("Capture comparison", comparison),
     ("Clocks", clocks),
 )
 
@@ -1722,8 +2136,10 @@ def report(field, trace=None):
     else:
         lines.append("No boot placed: no trace.")
     for title, section in SECTIONS:
-        lines.extend(["", "## " + title])
         body = section(field)
+        if body is None:
+            continue
+        lines.extend(["", "## " + title])
         if body and body[0]:
             lines.append("")
         lines.extend(body)
@@ -1737,6 +2153,7 @@ def options(args):
     """Return (options, journal directories) of the arguments (``--mark``: a
     list of `mark`); ValueError on a mistake."""
     opts = {"--network": None, "--marks": None, "--from": None, "--to": None, "--out": OUT}
+    opts["--capture"] = None
     opts["--mark"] = []
     dirs = []
     i = 0
@@ -1811,11 +2228,12 @@ def main(argv, echo=print):
     try:
         profile = network_profile(opts["--network"])
         marks = opts["--mark"] + (read_marks(opts["--marks"]) if opts["--marks"] else [])
+        capture = read_capture(opts["--capture"]) if opts["--capture"] else None
         boards = survey.load_boards(dirs)
     except ValueError as e:
         echo("field: %s" % e)
         return 1
-    field = build(boards, profile, opts["--from"], opts["--to"], marks)
+    field = build(boards, profile, opts["--from"], opts["--to"], marks, capture)
     out = opts["--out"]
     trace = out + "/field.jsonl"
     lines = report(field, trace if field.records else None)

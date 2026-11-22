@@ -49,15 +49,18 @@ later (`ANCHOR_AT`); relay1, the leaf's parent, switched off
 
 Truth (`Truth`, a ``sim.net.Observer``): the boards' boots and downs, the
 state of each after every step of its core (attached, preferred parent,
-grounded, DODAG version), the gateway's version; per box, the lines kept
-in its journal (`Box.kept`) with their true time and, for a minute record,
-its duty cycle and the receiver's rows.
+grounded, DODAG version), the gateway's version, the frames each board
+sent; per box, the lines kept in its journal (`Box.kept`) with their true
+time and, for a minute record, its duty cycle and the receiver's rows.
 
 A sniffer can join the medium before `Run.play` (``Run.net.sniffer``),
-its links added to ``Run.links`` (made as each box comes up): the run
-is the same, the sniffer only listens.
+its links added to ``Run.links`` (made as each box comes up): it only
+listens, but its receptions take their loss draws from the medium's
+generator, so that the run differs from one without it. `Sniffer` does
+so, hearing every box, and writes its capture as ``make sniff`` does.
 """
 
+import json
 import os
 
 import sily
@@ -65,13 +68,14 @@ from mesh import profile as profiles
 from mesh.dodag import DodagInfo, default_info
 from mesh.reports import NodeInfo
 from mesh.routing import Routing
-from sily import journal, record, utc
+from sily import journal, record, sniff, utc
 from sily.stack import firmware_version
 from sily.traffic import PORT, Receiver, Sender
 from sim.net import Network, Observer
 from sim.prng import XorShift32
+from tools import sniff as host
 
-SEED = 5
+SEED = 1  # the leaf's parent relay1 at its switch-off, with `Sniffer` on the medium
 KEY = bytes(range(16))
 FINGERPRINT = "99c169d4"
 UTC0 = utc.days(2026, 11, 24) * utc.DAY_MS + 19 * 3600000  # 2026-11-24 19:00:00 UTC
@@ -115,6 +119,17 @@ RELAY = 1
 RELAY_OFF_AT = 26 * 60000
 RELAY_OFF_MS = 10 * 60000
 END_MS = 45 * 60000
+# The sniffer (`Sniffer`): its medium port, its configuration's address, its
+# crystal, its RTC at its start against UTC, its ticks then, the host's
+# stamp of a line after the board's event.
+SNIFFER = "sn"
+SNIFFER_ADDRESS = 9
+SNIFFER_PPM = 25
+SNIFFER_RTC_MS = -40
+SNIFFER_TICKS = 7000
+TICKS_PERIOD = 1 << 30
+HOST_MS = 30
+RSSI, SNR = -80, 10  # of its links (``sim.net.Network.link_both``)
 SCRIPT = tuple([(ms, "up", address, None) for address, ms in NODES_UP]) + (
     (GATEWAY_UP, "up", GATEWAY, None),
     (RESET_AT, "reset", GATEWAY, RESET_OFF_MS),
@@ -435,7 +450,9 @@ class Truth(Observer):
     ``states`` {name: [(ms, state)]} at each change, state (attached,
     preferred parent, grounded, DODAG version), None while down;
     ``versions`` [(ms, version)] of the gateway: the version it issued,
-    None before (listening) and while down.
+    None before (listening) and while down; ``sent`` {name: [(start,
+    end)]} of the frames each board sent (``sim.medium.Medium.on_transmit``,
+    `transmitted`).
     """
 
     def __init__(self):
@@ -443,7 +460,11 @@ class Truth(Observer):
         self.downs = {}
         self.states = {}
         self.versions = []
+        self.sent = {}
         self._boards = {}
+
+    def transmitted(self, name, start, end):
+        self.sent.setdefault(name, []).append((start, end))
 
     def booted(self, board):
         self._boards[id(board.node)] = board
@@ -530,6 +551,7 @@ class Run:
             self.boxes[address] = Box(self, address, name, ppm, boot)
         self.truth = Truth()
         net.observers.append(self.truth)
+        net.medium.on_transmit = self.truth.transmitted
         net.observers.append(_Failures(self.boxes))
         for ms, what, address, arg in SCRIPT:
             net.at(ms, self._event, what, address, arg)
@@ -574,3 +596,44 @@ class Run:
         """The operator's notes [(UTC, label)]: relay1 off, then on again."""
         off = UTC0 + RELAY_OFF_AT
         return [(off, "off %d" % RELAY), (off + RELAY_OFF_MS, "on %d" % RELAY)]
+
+
+class Sniffer:
+    """A sniffer's radio on the medium of run (a `Run` not yet played),
+    there from the start and hearing every box (``sim.net.Sniffer``:
+    ``frames`` [(simulated ms at the frame's end, frame)]); `lines` the
+    capture of its application run over part of it."""
+
+    def __init__(self, run):
+        self.run = run
+        self.radio = run.net.sniffer(SNIFFER)
+        for address in sorted(run.boxes):
+            run.links.append((address, SNIFFER, 0.0))
+
+    @staticmethod
+    def ms(start, now):
+        """The sniffer's ms since start at simulated time now (its ticks
+        since then), fast by `SNIFFER_PPM`."""
+        e = now - start
+        return e + e * SNIFFER_PPM // 1000000
+
+    def heard(self, start, stop):
+        """The frames [(simulated ms at its end, frame)] received from start to stop."""
+        return [(now, frame) for now, frame in self.radio.frames if start <= now <= stop]
+
+    def lines(self, start, stop):
+        """The capture file's lines (``make sniff``) of the sniffer's run
+        from simulated start to stop: the ``sily.sniff`` lines of the board,
+        each stamped by ``tools/sniff.py``; its RTC at start `SNIFFER_RTC_MS`
+        off, its ticks then `SNIFFER_TICKS`."""
+        net = self.run.net
+        cfg = {"name": "spare", "address": SNIFFER_ADDRESS, "role": "node"}
+        cfg.update({"fingerprint": FINGERPRINT, "sf": net.sf, "tx_power": 22})
+        rtc = UTC0 + start + SNIFFER_RTC_MS
+        s = sniff.settings(cfg, net.profile, SNIFFER_TICKS, rtc, TICKS_PERIOD)
+        out = [host.stamp(UTC0 + start + HOST_MS, "%s %s" % (sniff.SETTINGS, json.dumps(s)))]
+        for now, frame in self.heard(start, stop):
+            d = self.ms(start, now)
+            line = sniff.frame_line((SNIFFER_TICKS + d) % TICKS_PERIOD, rtc + d, RSSI, SNR, frame)
+            out.append(host.stamp(UTC0 + now + HOST_MS, line))
+        return [line + "\n" for line in out]

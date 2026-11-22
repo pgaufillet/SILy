@@ -6,7 +6,11 @@ short reset of the gateway, a power cut of it of 4 presence periods with
 its RTC lost until a phone's time, relay1 off for 10 minutes) are read as
 a field test's (``tools/survey.py``, ``tools/field.py``); the figures are
 checked against what happened (`fieldsim.Truth`, the boxes' lines kept
-with their true time). The run is played once for the module.
+with their true time). A sniffer hears every box (`fieldsim.Sniffer`);
+its capture from `SNIFF_FROM` to `SNIFF_TO` (both restarts and relay1's
+switch-off) goes through ``tools/capture.py`` and is merged into a
+second field, whose switch-off of relay1, without its ``off`` mark, is
+placed by its last frame heard. The run is played once for the module.
 
 Tolerances:
 
@@ -21,31 +25,49 @@ Tolerances:
   ends placed within `PLACED_MS`, its width R (``journal.minute_s``, the
   median spacing of their ``t``) on the placed UTC: up to the drift of a
   node's clock against the gateway's that the placement takes
-  (``tools/survey.py``, `survey.RATE_PPM`) more.
+  (``tools/survey.py``, `survey.RATE_PPM`) more;
+- a time of the capture: `ALIGNED_MS`, the sniffer's RTC error at its
+  start and its crystal's drift over the capture, 1 ms of rounding (its
+  ticks, the time on air) on each; against a box's line, `PLACED_MS` more.
 """
 
 import unittest
 
 import fieldsim
 
-from tools import field, survey
+from mesh.frame import decode_header
+from tools import capture, field, survey
 
 DIR = "build/test_field_sim"  # relative to the repository root, where the tests run
 PLACED_MS = 100
 POLL_MS = fieldsim.POLL_MS
 GATEWAY = fieldsim.GATEWAY
 NODES = (1, 2, 3)
+SNIFF_FROM = 7 * 60000
+SNIFF_TO = 28 * 60000
+ALIGNED_MS = (
+    abs(fieldsim.SNIFFER_RTC_MS) + fieldsim.SNIFFER_PPM * (SNIFF_TO - SNIFF_FROM) // 1000000 + 2
+)
 
-_PLAYED = []  # the run and its field, once for the module
+_PLAYED = []  # the run, its fields and the capture, once for the module
 
 
 def _played():
     if not _PLAYED:
         run = fieldsim.Run(DIR)
+        sniffer = fieldsim.Sniffer(run)
         run.play()
         boards = survey.load_boards(run.directories())
         marks = [field.mark(ms, label) for ms, label in run.marks()]
-        _PLAYED.append((run, boards, field.build(boards, marks=marks)))
+        known = capture.Boxes()
+        known.key = fieldsim.KEY
+        for address, name, _, _ in fieldsim.BOXES:
+            known.names[address] = (name, "gateway" if address == GATEWAY else "node")
+        cap = capture.parse(sniffer.lines(SNIFF_FROM, SNIFF_TO))
+        converted = capture.convert(cap, known).records
+        on = [m for m in marks if m["kind"] != "off"]  # relay1's switch-off from the capture
+        merged = field.build(boards, marks=on, capture=converted)
+        _PLAYED.append((run, boards, field.build(boards, marks=marks), sniffer, converted, merged))
     return _PLAYED[0]
 
 
@@ -65,7 +87,7 @@ def _grounded(s):
 class FieldSim(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.run, cls.boards, cls.field = _played()
+        cls.run, cls.boards, cls.field = _played()[:3]
         cls.truth = cls.run.truth
 
     def test_every_line_placed_near_its_true_time(self):
@@ -263,6 +285,155 @@ class FieldSim(unittest.TestCase):
             kinds[r["k"]] = True
         for kind in ("boot", "down", "st", "cnt", "fail", "scn"):
             self.assertTrue(kind in kinds, kind)
+
+
+def _sources(run, heard):
+    # The true (box, start, end) of each frame heard [(ms at its end, frame)]:
+    # the one transmission ending then (two overlapping collide at the sniffer).
+    ends = {}
+    for name in run.truth.sent:
+        for start, end in run.truth.sent[name]:
+            ends.setdefault(end, []).append((name, start, end))
+    out = []
+    for now, _ in heard:
+        assert len(ends[now]) == 1, ends[now]
+        out.append(ends[now][0])
+    return out
+
+
+class FieldCapture(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.run, _, cls.journals, cls.sniffer, cls.converted, cls.field = _played()
+        cls.truth = cls.run.truth
+        cls.heard = cls.sniffer.heard(SNIFF_FROM, SNIFF_TO)
+        cls.sources = _sources(cls.run, cls.heard)
+
+    def test_merged_trace_well_formed(self):
+        records = self.field.records
+        self.assertEqual((records[0]["k"], records[-1]["k"]), ("hdr", "eof"))
+        self.assertEqual([r["i"] for r in records], list(range(len(records))))
+        times = [r["t"] for r in records]
+        self.assertEqual(times, sorted(times))
+        declared = [n["n"] for n in records[0]["nodes"]]
+        self.assertEqual(declared, [0, 1, 2, 3, capture.SNIFFER])
+        kinds = {}
+        for r in records[1:-1]:
+            kinds[r["k"]] = kinds.get(r["k"], 0) + 1
+            if "n" in r:
+                self.assertTrue(r["n"] in declared, r)
+            if r["k"] == "end":
+                tx = records[r["x"]]
+                self.assertEqual((tx["k"], tx["n"], tx["e"]), ("tx", r["n"], r["t"]), r)
+        self.assertEqual((kinds["tx"], kinds["end"]), (len(self.heard), len(self.heard)))
+        # The journals' records alone of the boxes: the capture's states of
+        # them, which it holds, left out.
+        alone = {}
+        for r in self.journals.records[1:-1]:
+            alone[r["k"]] = alone.get(r["k"], 0) + 1
+        for kind in ("boot", "down", "st", "cnt", "fail", "q", "link"):
+            self.assertEqual(kinds.get(kind), alone.get(kind), kind)
+        dropped = len([r for r in self.converted if r["k"] == "st"])
+        self.assertTrue(dropped > 0)
+        self.assertEqual(self.field.heard.dropped, dropped)
+        stats = records[-1]["stats"]
+        for n in (0, 1, 2, 3):
+            self.assertEqual(stats[str(n)], self.journals.records[-1]["stats"][str(n)])
+        self.assertEqual(stats[capture.SNIFFER][3], len(self.heard))
+        hdr = self.converted[0]
+        for key in ("sf", "profile", "air", "budget_ms", "window_ms"):
+            self.assertEqual(records[0][key], hdr[key], key)
+
+    def test_capture_times_aligned(self):
+        # Each frame heard against its true transmission: its box, its start
+        # (the sniffer's clock), its time on air.
+        f = self.field
+        tx = [r for r in f.records if r["k"] == "tx"]
+        self.assertEqual(len(tx), len(self.sources))
+        worst = 0
+        for r, (name, start, end) in zip(tx, self.sources):
+            self.assertEqual((r["n"], r["e"] - r["t"]), (name, end - start))
+            error = f.utc0 + r["t"] - fieldsim.UTC0 - start
+            if abs(error) > abs(worst):
+                worst = error
+        self.assertTrue(abs(worst) <= ALIGNED_MS, (worst, ALIGNED_MS))
+        self.assertEqual(f.heard.source, "header")
+
+    def test_duty_cycle_at_least_the_capture(self):
+        # dc, the board's own airtime, at least that of its frames heard, at
+        # each minute record kept within the capture's span; the gateway's
+        # window cleared by its power cut.
+        f = self.field
+        lo, hi = f.heard.lo - fieldsim.UTC0, f.heard.hi - fieldsim.UTC0
+        for address in sorted(self.run.boxes):
+            count, worst, at, below = field.airtime_margins(f, address)
+            kept = [x for x in self.run.boxes[address].kept if x[2] == "min" and lo <= x[3] <= hi]
+            self.assertTrue(abs(count - len(kept)) <= 1, (address, count, len(kept)))
+            self.assertEqual(below, 0, (address, worst, at))
+            self.assertTrue(worst >= 0)
+
+    def test_frames_heard_against_sent(self):
+        # Over the minute records kept (the gateway's lose up to 5 minutes at
+        # each restart), the sniffer misses the frames that collide there, a
+        # few per cent; a frame near either end may count on one side only.
+        f = self.field
+        for address in sorted(self.run.boxes):
+            heard, sent = field.frames_sent(f, address)
+            boots = len([b for b in self.truth.boots[address] if b <= SNIFF_TO])
+            true = [s for s in self.truth.sent[address] if SNIFF_FROM <= s[0] <= SNIFF_TO]
+            self.assertTrue(0.9 * sent <= heard <= sent + 2 * boots, (address, heard, sent))
+            self.assertTrue(sent <= len(true) + boots, (address, sent, len(true)))
+
+    def test_restart_first_frames(self):
+        # Per return of the gateway and node, its first frame heard carrying
+        # the gateway's new version: the true one, sent once the node had
+        # adopted that version.
+        f = self.field
+        gateway = f.boots[GATEWAY]
+        true_backs = self.truth.boots[GATEWAY][1:]
+        self.assertEqual(len(gateway), 1 + len(true_backs))
+        names = ["| %s (%d) |" % (self.run.boxes[a].name, a) for a in NODES]
+        rows = [line for line in field.restarts(f) if line[: line.find(") |") + 3] in names]
+        found = 0
+        for k in range(1, len(gateway)):
+            back = gateway[k]["lines"][0][0]
+            stop = gateway[k + 1]["lines"][0][0] if k + 1 < len(gateway) else None
+            new = field._version(gateway[k])
+            for address in NODES:
+                got = field.first_frame(f, address, back, stop, new)
+                true = None
+                for (_, frame), (name, start, _) in zip(self.heard, self.sources):
+                    h = decode_header(frame, len(frame))
+                    late = start >= true_backs[k - 1]
+                    if name == address and late and h.dodag_version == new:
+                        true = start
+                        break
+                error = got[0] - fieldsim.UTC0 - true
+                self.assertTrue(abs(error) <= ALIGNED_MS, (k, address, error))
+                s = fieldsim.at(self.truth.states[address], true)
+                self.assertEqual(s[3], new)
+                cell = rows[found].split(" | ")[-1].rstrip(" |")
+                self.assertEqual(
+                    cell, "%.1f (%.2f P)" % ((got[0] - back) / 1000, (got[0] - back) / f.period)
+                )
+                found += 1
+        self.assertEqual(found, 2 * len(NODES))
+
+    def test_switch_off_by_last_frame(self):
+        # Relay1 without its off mark: T_off from the end of its last frame
+        # heard, its true last frame, to one sending period after it.
+        f = self.field
+        off = [o for o in field.offs(f) if o["n"] == fieldsim.RELAY]
+        self.assertEqual([(o["how"], "frame" in o) for o in off], [("power", True)])
+        true_off = self.truth.downs[fieldsim.RELAY][0][0]
+        last = [s for s in self.truth.sent[fieldsim.RELAY] if s[0] < true_off][-1]
+        self.assertTrue(abs(off[0]["frame"] - fieldsim.UTC0 - last[1]) <= ALIGNED_MS)
+        self.assertEqual(off[0]["lo"], off[0]["frame"])
+        lo, hi = off[0]["lo"] - fieldsim.UTC0, off[0]["hi"] - fieldsim.UTC0
+        self.assertTrue(lo - ALIGNED_MS <= true_off <= hi + ALIGNED_MS, (lo, true_off, hi))
+        heads = [line for line in field.switch_offs(f) if line.startswith("relay1 (1) off")]
+        self.assertEqual(len(heads), 1)
+        self.assertTrue("(no end line, power; its last frame heard)" in heads[0], heads[0])
 
 
 if __name__ == "__main__":

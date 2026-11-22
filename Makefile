@@ -108,14 +108,17 @@ CAPTURE_OPTIONS = $(if $(NETWORK),--network $(NETWORK)) \
 # profile; FROM and TO (YYYY-MM-DDThh:mm:ss and a zone, Z or +hh:mm) leave
 # out the boots wholly outside them; MARKS, a file of the operator's notes
 # (one "UTC LABEL" per line: off ADDRESS, on ADDRESS, phase NAME or free
-# text), places them in the trace and the figures.
+# text), places them in the trace and the figures; TRACE, a capture's trace
+# (`make sniff-trace`), given on the command line (TRACE also names the
+# command of `make trace`), merges its frames into the trace and the figures.
 FIELD_OUT = $(if $(filter command line,$(origin OUT)),$(OUT),build/field)
 JOURNALS ?=
 FROM ?=
 TO ?=
 MARKS ?=
 FIELD_OPTIONS = $(if $(NETWORK),--network $(NETWORK)) $(if $(FROM),--from $(FROM)) \
-	$(if $(TO),--to $(TO)) $(if $(MARKS),--marks $(MARKS))
+	$(if $(TO),--to $(TO)) $(if $(MARKS),--marks $(MARKS)) \
+	$(if $(filter command line,$(origin TRACE)),--capture $(TRACE))
 
 # Top-level entries of src/ copied to the board's filesystem root, from a
 # staged copy without the host's __pycache__ directories (files of the
@@ -245,8 +248,9 @@ help:
 	@echo "make sniff-trace [CAPTURE=...] [NETWORK=<file>] [BOXES=\"<files>\"] [OUT=<trace>]  capture"
 	@echo "                          to trace (tools/traceview.html), per box counts, ciphertext check"
 	@echo "make field JOURNALS=\"<dirs>\" [NETWORK=<file>] [MARKS=<file>] [FROM=<UTC>] [TO=<UTC>]"
-	@echo "                          [OUT=build/field]  the boxes' journals as one trace on one"
-	@echo "                          clock, and a report; MARKS: a file of \"UTC LABEL\" lines"
+	@echo "                          [TRACE=<capture trace>] [OUT=build/field]  the boxes' journals"
+	@echo "                          as one trace on one clock, and a report; MARKS: a file of"
+	@echo "                          \"UTC LABEL\" lines; TRACE: a capture's frames merged"
 	@echo "make spec                 TLC: every model, each against its expected outcome (full tier)"
 	@echo "make spec-quick           TLC: the models recorded at most QUICK_SECS=60 s (quick tier)"
 	@echo "make spec-pass            TLC: the models that must hold"
