@@ -546,7 +546,9 @@ node's step and channel sensing before the frame, the gateway's
 interrupt service and step after it, from the bench's step timings: to
 be measured), a hop's time on air and up to a slot's forwarding delay
 more per hop beyond the second; the envelope follows the rate within a
-few ms (a change of rate by Δ ppm bends it by at most Δ times 7.5 min).
+few ms (a change of rate by Δ ppm bends it by at most Δ times 7.5 min),
+and a late delivery at the first or last point of a node's boot is held
+within 200 ppm of the other points (`survey.RATE_PPM`), not followed.
 
 A range survey (`tools/survey.py`) sets the journals of a walking box and
 of boxes at fixed positions against the walker's track. Before the walk,

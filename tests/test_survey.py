@@ -351,6 +351,17 @@ class Offsets(unittest.TestCase):
         self.assertEqual(env[40], (2400000, 97))
         self.assertEqual(survey.envelope(points, 10**9)[40], (2400000, 60))
 
+    def test_late_delivery_at_an_end(self):
+        # The first and the last point end the hull of their window, whatever
+        # their delay: a late delivery there (a retry, 3 and 4 s) is held
+        # within RATE_PPM of the other points (12 ms a minute), not followed.
+        points = [(0, 3010)] + [(60000 * k, 10) for k in range(1, 4)] + [(240000, 4010)]
+        env = survey.envelope(points)
+        self.assertEqual(env, [(0, 22), (60000, 10), (120000, 10), (180000, 10), (240000, 22)])
+        self.assertEqual(survey.RATE_PPM * 60000 // 1000000, 12)
+        clock = survey.BootClock([], env)
+        self.assertEqual(clock.utc(300000), 300000 + 22)  # held beyond the last point
+
     def test_same_time_keeps_the_lowest(self):
         env = survey.envelope([(0, 10), (60000, 5), (60000, 9), (120000, 10)])
         self.assertEqual(env, [(0, 10), (60000, 5), (120000, 10)])

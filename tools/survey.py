@@ -32,14 +32,16 @@ rows matched on the low 16 bits of the boot number): each gives a point
 bound of the node's UTC then (plus the fastest delivery's delay left:
 the steps, sensing, waits and further hops beyond those the gateway
 took off). Their lower envelope (`envelope`: at each point, the lower
-convex hull of the points within `ENVELOPE_MS` / 2 of it) follows the
-fastest deliveries and the clocks' drift (tens of ppm, steady over the
-window; a change of rate bends the hull by at most the change times a
-quarter of the window); a line's UTC is its ``t`` plus the envelope,
-linear between its points and held beyond its first and last. Where a
-node's boot has offsets they win over its own anchors: they follow its
-clock minute by minute where an anchor is held by its crystal (90 ms
-an hour at 25 ppm; boards measured at +44 and about +55 ppm,
+convex hull of the points within `ENVELOPE_MS` / 2 of it, and no higher
+than any of them plus `RATE_PPM` of the time between: a point ending
+its window, the first or the last, is on the hull whatever its delay)
+follows the fastest deliveries and the clocks' drift (tens of ppm,
+steady over the window; a change of rate bends the hull by at most the
+change times a quarter of the window); a line's UTC is its ``t`` plus
+the envelope, linear between its points and held beyond its first and
+last. Where a node's boot has offsets they win over its own anchors:
+they follow its clock minute by minute where an anchor is held by its
+crystal (90 ms an hour at 25 ppm; boards measured at +44 and about +55 ppm,
 ``docs/measurements.md``) and they put every node on the gateway's clock,
 so that the boxes' windows line up; its own anchors place the boots the
 gateway did not hear, and the gateway's. The clocks' section (in
@@ -140,6 +142,10 @@ NODE_BOOT = 1
 OFFSET_T = 13
 OFFSET_MS = 14
 ENVELOPE_MS = 1800000  # window of the clock offsets' lower envelope (30 min)
+# The largest rate of a node's clock against the gateway's taken by the
+# envelope at a point ending its window (boards measured at +44 and about
+# +55 ppm): a late delivery there held within it of the other points.
+RATE_PPM = 200
 
 REASONS = ("no boot record", "no anchor", "outside", "gap")
 COLUMNS = (
@@ -406,7 +412,11 @@ def envelope(points, window_ms=ENVELOPE_MS):
     window_ms / 2 of it, at that t: below every point of the window, on the
     straight line through the lowest ones (the fastest deliveries) when the
     clocks drift at a steady rate. The window bounds the error of a rate
-    that changes (temperature). Of points with the same t, the lowest.
+    that changes (temperature). The first and the last point of the window
+    end its hull whatever their delay: the envelope is also no higher than
+    any point of the window plus `RATE_PPM` of the time between (a late
+    delivery at an end held within that drift of the others). Of points
+    with the same t, the lowest.
     """
     pts = []
     for p in points:
@@ -422,7 +432,12 @@ def envelope(points, window_ms=ENVELOPE_MS):
             lo += 1
         while hi < len(pts) and pts[hi][0] <= p[0] + half:
             hi += 1
-        out.append((p[0], _line(_hull(pts[lo:hi]), p[0])))
+        d = _line(_hull(pts[lo:hi]), p[0])
+        for q in pts[lo:hi]:
+            bound = q[1] + abs(p[0] - q[0]) * RATE_PPM // 1000000
+            if bound < d:
+                d = bound
+        out.append((p[0], d))
     return out
 
 
