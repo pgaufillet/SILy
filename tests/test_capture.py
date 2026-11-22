@@ -185,6 +185,7 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(self.records[-1]["stats"][capture.SNIFFER][3], len(self.heard))
         self.assertEqual(self.res.shift, 0)
         self.assertEqual(self.res.utc0, UTC0)
+        self.assertEqual(h["utc0"], UTC0)  # the board's RTC, read by tools/field.py
 
     def test_states_are_what_the_frames_tell(self):
         mine = {}
@@ -315,6 +316,7 @@ class Lines(unittest.TestCase):
         tx = _kind(res.records, "tx")
         self.assertEqual([(t["t"], t["e"]) for t in tx], [(0, toa), (25000 - 5, 25000 + toa - 5)])
         self.assertEqual(res.utc0, UTC0 - (toa - 5))
+        self.assertEqual(res.records[0]["utc0"], res.utc0)
         self.assertEqual(res.records[-1]["t"], 25100 + toa - 5)  # the CRC error's time
         text = "\n".join(capture.summary(cap, known, res))
         self.assertTrue(

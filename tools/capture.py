@@ -26,8 +26,9 @@ boxes). TRACE: default CAPTURE with the extension ``.jsonl``.
   address), the sniffer (``n`` "sniffer", kind "sniffer") and, when a
   frame too short to name its source was heard, "unknown" (kind
   "sniffer"); no ``links``, no ``seed``, ``sense_ms``, ``capture_db``;
-  ``label``: the capture, the sniffer box and the UTC of time 0 (the
-  board's RTC when set, else the host's clock). Times: ms since the
+  ``label``: the capture, the sniffer box and the UTC of time 0, also
+  ``utc0`` (ms since the Unix epoch): the board's RTC when set, else the
+  host's clock (null without either). Times: ms since the
   sniffer's start (the ``SNIFF`` line), its ms ticks, moved later by the
   time on air of a frame that began before it.
 - per frame heard: ``tx`` of its transmitter (``n``: the link source, the
@@ -416,6 +417,7 @@ def convert(cap, known, label=None):
         "t": 0,
         "fmt": FORMAT,
         "label": label if label is not None else _label(s, res.utc0),
+        "utc0": res.utc0,
         "sf": sf,
         "profile": {"id": s["profile"], "name": s.get("pname"), "hz": s.get("hz")},
         "air": {"bw": bw, "cr": cr, "preamble": pre, "slot_ms": toa(PRESENCE_FRAME)},
