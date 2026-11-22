@@ -99,9 +99,12 @@ whose docstring lists the fields a field trace adds) opens in
 
 Not in the trace: the battery, heap, journal, display, web, turnaround,
 lateness, noise, filter and drop figures, the gateway's test traffic rows
-and reports, the clock lines. Times are those of the lines: a minute
-record's when it was built, at the end of the window it covers (its
-counters' increase over that window), an event's at its poll.
+and reports, the clock lines, the laptop's anchors (``host`` lines,
+``tools/box.py``, after a boot's end line: left out of its placed lines,
+so that its end stays at that line; not used for the placement yet).
+Times are those of the lines: a minute record's when it was built, at
+the end of the window it covers (its counters' increase over that
+window), an event's at its poll.
 
 With a capture (`read_capture`, `build`), its frames join the trace. Its
 time 0 is placed at the UTC of its header (``utc0``, else the end of its
@@ -339,10 +342,10 @@ def place(boards, start=None, stop=None):
 
     boards: {address: `survey.board`}; start, stop: the UTC bounds (ms,
     None: none). boots: {address: [boot]} of the placed boots in order, a
-    boot {``b``, ``lines`` [[UTC, record]] in ``t`` order, clamped
-    non-decreasing across the box's boots, ``cut`` (no boot record),
-    ``how``, ``end`` (its stop or fatal line, None), ``unplaced`` (boots
-    left out before the box's next placed boot)}; counts: {address:
+    boot {``b``, ``lines`` [[UTC, record]] in ``t`` order (no ``host``
+    line), clamped non-decreasing across the box's boots, ``cut`` (no boot
+    record), ``how``, ``end`` (its stop or fatal line, None), ``unplaced``
+    (boots left out before the box's next placed boot)}; counts: {address:
     {``boots``, ``placed``, ``lines``, and each of `REASONS`}}.
     """
     gateway = survey.gateway_of(boards)
@@ -360,7 +363,7 @@ def place(boards, start=None, stop=None):
         counts[address] = count
         placed = []
         for k in range(len(runs)):
-            run = runs[k]
+            run = [r for r in runs[k] if r["k"] != journal_summary.HOST] or runs[k]
             first = run[0]
             why = None
             if first["k"] == "safe":

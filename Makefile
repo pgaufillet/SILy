@@ -68,17 +68,21 @@ HOLD ?= 15
 # file, and BOX, the box's file (both kept outside the repository: they hold
 # passwords; templates in tools/), merged and checked, the key derived on
 # the host, written to the board at PORT as /config.json; then the start
-# guard is cleared and the board reset (the application starts).
+# guard is cleared, the RTC set to the host's UTC, a `host` line (the
+# laptop's anchor) appended to the stopped boot's journal and the board
+# reset (the application starts).
 NETWORK ?=
 BOX ?=
 PYTHON ?= $(VENV)/bin/python
 
-# Journal read-back (`make journal`, tools/journal_summary.py): the
-# application of the board at PORT stopped (mpremote's Ctrl-C: a `stop`
-# line, the journal synced and closed), its /journal copied into
-# OUT/journal (OUT given on the command line, else build/journal; an earlier
-# copy there replaced), the board reset (the application starts again, in
-# a new segment), then the summary printed.
+# Journal read-back (`make journal`, tools/box.py journal,
+# tools/journal_summary.py): the application of the board at PORT stopped
+# (mpremote's Ctrl-C: a `stop` line, the journal synced and closed), the
+# laptop's end anchor taken and, when it passes its checks, the RTC set to
+# the host's UTC and a `host` line appended to the journal; its /journal
+# copied into OUT/journal (OUT given on the command line, else
+# build/journal; an earlier copy there replaced), the board reset (the
+# application starts again, in a new segment), then the summary printed.
 JOURNAL_OUT = $(if $(filter command line,$(origin OUT)),$(OUT),build/journal)
 
 # Field capture (`make sniff`, tools/sniff.py, src/sily/sniff.py): the board
@@ -243,7 +247,7 @@ help:
 	@echo "make deploy PORT=<dev>    copy src/ to the board and reset it"
 	@echo "make box-check PORT=<dev> [BATTERY=0 HOLD=15]  per-box hardware check (docs/hardware.md)"
 	@echo "make configure PORT=<dev> NETWORK=<file> BOX=<file>  write the box's /config.json, reset"
-	@echo "make journal PORT=<dev> [OUT=build/journal]  copy the box's journal, reset, summary"
+	@echo "make journal PORT=<dev> [OUT=build/journal]  laptop anchor, copy the box's journal, reset, summary"
 	@echo "make sniff PORT=<dev> [OUT=build/sniff/capture.txt]  frames heard by a box, until Ctrl-C"
 	@echo "make sniff-trace [CAPTURE=...] [NETWORK=<file>] [BOXES=\"<files>\"] [OUT=<trace>]  capture"
 	@echo "                          to trace (tools/traceview.html), per box counts, ciphertext check"
@@ -351,8 +355,7 @@ configure:
 
 journal:
 	rm -rf $(JOURNAL_OUT)/journal && mkdir -p $(JOURNAL_OUT)
-	$(MPREMOTE) connect $(PORT) resume exec "from sily import app; app.close()" \
-		+ fs cp -r :journal $(JOURNAL_OUT) + reset
+	$(PYTHON) tools/box.py journal $(JOURNAL_OUT) --port $(PORT) --mpremote $(MPREMOTE)
 	$(PYTHON) tools/journal_summary.py $(JOURNAL_OUT)/journal
 
 sniff:

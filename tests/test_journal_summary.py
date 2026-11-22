@@ -316,6 +316,54 @@ class Summary(unittest.TestCase):
         s = journal_summary.summarise([{"b": 5, "t": 0, "k": "boot"}, run[1], run[2]])
         self.assertEqual(s["clock"], (now - 60830, "clock", 2, 20))
 
+    def test_host_lines(self):
+        # make configure's set before this boot's reset: the boot record's
+        # utc on the laptop's clock; the board's clock 50 ppm fast over 3 h,
+        # then make journal's end anchor after the stop line.
+        now = 1794929400000  # 2026-11-17 15:30:00 UTC
+        boot = {"b": 4, "t": 800, "k": "boot", "role": "node", "utc": now}
+        end = {"b": 4, "t": 800 + 10800540, "k": "host", "utc": now + 10800000}
+        end.update({"rtc": now + 10800512, "n": 8, "spread": 9, "set": -510, "check": 1})
+        run = [boot, {"b": 4, "t": 60800, "k": "min"}, {"b": 4, "t": 10801000, "k": "stop"}, end]
+        s = journal_summary.summarise(run)
+        self.assertEqual((s["end"], s["span_s"], s["lines"]), ("stop", 10800.2, 4))
+        self.assertEqual(s["laptop"]["rate"], (50.0, 10800000, "boot"))
+        lines = journal_summary.report(s)
+        self.assertEqual(lines[1], "  span 3:00:00, 4 lines, 1 minute records; stopped")
+        self.assertEqual(
+            lines[3:5],
+            [
+                "  laptop anchor (host line): 2026-11-17 18:30:00.000 UTC at t=10801340,"
+                " RTC minus laptop +512 ms; RTC set by -510 ms, check +1 ms",
+                "    t against the laptop +50.0 ppm over 3:00:00 since the boot record's utc",
+            ],
+        )
+        self.assertTrue(lines[5].startswith("  never attached"), lines)
+        # A second host line (a command run again before the reset): the rate
+        # since the first; a crash's end kept.
+        again = dict(end, t=end["t"] + 600030, utc=end["utc"] + 600000, set=None)
+        fatal = {"b": 4, "t": 10801000, "k": "fatal", "err": "OSError(5,)"}
+        s = journal_summary.summarise([boot, fatal, end, again])
+        self.assertEqual((s["end"], s["error"]), ("fatal", "OSError(5,)"))
+        self.assertEqual(s["laptop"]["rate"], (50.0, 600000, "host"))
+        lines = journal_summary.report(s)
+        self.assertEqual(
+            lines[3:5],
+            [
+                "  laptop anchor (2 host lines, the last): 2026-11-17 18:40:00.000 UTC at"
+                " t=11401370, RTC minus laptop -599488 ms; RTC not set",
+                "    t against the laptop +50.0 ppm over 0:10:00 since the boot's first host line",
+            ],
+        )
+        # The boot record without the RTC's time: no rate.
+        s = journal_summary.summarise([dict(boot, utc=None), end])
+        self.assertEqual(s["laptop"]["rate"], None)
+        self.assertEqual(s["end"], None)
+        lines = journal_summary.report(s)
+        self.assertTrue(lines[3].startswith("  laptop anchor (host line): "), lines)
+        self.assertFalse(any("t against the laptop" in line for line in lines), lines)
+        self.assertIsNone(journal_summary.summarise(self.runs[0])["laptop"])
+
     def test_power_cut_boot(self):
         s = journal_summary.summarise(self.runs[1])
         self.assertEqual((s["boot"], s["end"], s["attach_s"]), (2, None, 5.0))

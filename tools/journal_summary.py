@@ -13,13 +13,23 @@ lines of one boot number, in order):
   instead: its version, build and reasons (the ``safe`` line);
 - its span (first to last line) and how it ended: ``stop`` (Ctrl-C),
   ``fatal`` (with the error) or no end line (power cut, a hang reset by
-  the watchdog, or read while running);
+  the watchdog, or read while running); the ``host`` lines the host
+  appends after the end (below) count in neither;
 - its clock (``sily.utc``): the UTC of its first line, by its first
   ``clock`` line or else by the ``boot`` record's ``utc`` (the RTC's), the
   ``clock`` lines and the largest departure between consecutive anchors
   (the ``boot`` record's then the ``clock`` lines: each anchor's UTC minus
   the one its predecessor predicts, ms; the boards' drift, a jump of the
   phone's clock, the RTC kept across a reset), or ``no clock``;
+- the laptop's anchors, ``host`` lines (``tools/box.py``: the end anchor
+  of ``make journal``, the anchor of ``make configure`` before its reset,
+  in the boot of the old configuration): the last one's UTC (the host's
+  clock) and ``t``, the RTC minus the host's clock there (before the
+  set), the ms the host added to the RTC and its check; the rate of ``t``
+  against the host's clock (ppm, positive when fast) since the boot's
+  first ``host`` line, else since the ``boot`` record's ``utc`` (the RTC
+  at boot: the host's time when ``make configure`` or ``make journal``
+  set it before that boot's reset, else a phone's or a stale one);
 - the time from boot to the first attachment, the parent changes and
   detaches (events of the 1 Hz poll), the failures of own messages;
 - the DODAG versions held and the root sequence (``ver``, ``seq`` of the
@@ -68,7 +78,8 @@ lines of one boot number, in order):
 
 Times are the boards' own (ms since the board's boot), but for the clock's
 UTC: an analysis maps a line's ``t`` to UTC by the latest anchor before it,
-or, for a node, through the gateway's clock offsets (``tools/survey.py``).
+or, for a node, through the gateway's clock offsets (``tools/survey.py``;
+the ``host`` lines not used yet).
 """
 
 import sys
@@ -83,6 +94,7 @@ sys.path.insert(0, _parent(_parent(__file__)) + "/src")
 from sily import journal, utc  # noqa: E402
 
 COUNTER_GROUPS = ("link", "rt", "radio")
+HOST = "host"  # kind of the laptop's anchors (``tools/box.py``)
 WORST = 3  # minutes listed for the loop's lateness
 OFFSET_MS = 14  # column of a node's row at the gateway (``sily.traffic.FIELDS``)
 
@@ -105,6 +117,9 @@ def _event(r, name):
 
 def summarise(run):
     """Return the summary (a dict) of the records of one boot."""
+    lines = len(run)
+    hosts = [r for r in run if r["k"] == HOST]
+    run = [r for r in run if r["k"] != HOST] or run  # the figures without them
     first = run[0]
     last = run[-1]
     boot = first if first["k"] == "boot" else None
@@ -112,13 +127,14 @@ def summarise(run):
         "boot": first.get("b"),
         "record": boot,
         "safe": first if first["k"] == "safe" else None,
-        "lines": len(run),
+        "lines": lines,
         "span_s": (last["t"] - first["t"]) / 1000,
         "end": last["k"] if last["k"] in ("stop", "fatal") else None,
         "error": last.get("err") if last["k"] == "fatal" else None,
     }
     t0 = first["t"]
     s["clock"] = clock(run, boot)
+    s["laptop"] = laptop(hosts, boot)
     attach = [r for r in run if _event(r, "attach")]
     s["attach_s"] = (attach[0]["t"] - t0) / 1000 if attach else None
     parents = []
@@ -198,6 +214,30 @@ def clock(run, boot):
             largest = departure
     t, ms = (lines[0]["t"], lines[0]["utc"]) if lines else anchors[0]
     return ms - (t - run[0]["t"]), "clock" if lines else "boot", len(lines), largest
+
+
+def laptop(hosts, boot):
+    """Return the laptop's anchors of one boot, its ``host`` lines, and its
+    boot record (or None): None without one, else {``lines``: their
+    number, ``end``: the last one, ``rate``: (ppm of ``t`` against the
+    host's clock, positive when fast; over ms of the host's clock; "host"
+    since the first ``host`` line or "boot" since the boot record's
+    ``utc``), None without a reference}."""
+    hosts = [r for r in hosts if type(r.get("t")) is int and type(r.get("utc")) is int]
+    if not hosts:
+        return None
+    end = hosts[-1]
+    reference = None
+    if len(hosts) > 1:
+        reference = (hosts[0]["t"], hosts[0]["utc"], "host")
+    elif boot is not None and type(boot.get("utc")) is int:
+        reference = (boot["t"], boot["utc"], "boot")
+    rate = None
+    if reference is not None:
+        span = end["utc"] - reference[1]
+        if span > 0:
+            rate = ((end["t"] - reference[0] - span) * 1000000 / span, span, reference[2])
+    return {"lines": len(hosts), "end": end, "rate": rate}
 
 
 def dodag(minutes):
@@ -418,6 +458,38 @@ def _clock_line(c):
     return line
 
 
+def _laptop_lines(h):
+    if h is None:
+        return []
+    end = h["end"]
+    which = "host line"
+    if h["lines"] > 1:
+        which = "%d host lines, the last" % h["lines"]
+    line = "  laptop anchor (%s): %s UTC at t=%d" % (which, utc.text(end["utc"]), end["t"])
+    if type(end.get("rtc")) is int:
+        line += ", RTC minus laptop %+d ms" % (end["rtc"] - end["utc"])
+    if end.get("set") is None:
+        line += "; RTC not set"
+    else:
+        check = end.get("check")
+        line += "; RTC set by %+d ms, check %s" % (
+            end["set"],
+            "none" if check is None else "%+d ms" % check,
+        )
+    lines = [line]
+    if h["rate"] is not None:
+        ppm, span, since = h["rate"]
+        lines.append(
+            "    t against the laptop %+.1f ppm over %s since %s"
+            % (
+                ppm,
+                _duration(span / 1000),
+                "the boot's first host line" if since == "host" else "the boot record's utc",
+            )
+        )
+    return lines
+
+
 def _duration(seconds):
     seconds = int(seconds)
     return "%d:%02d:%02d" % (seconds // 3600, seconds // 60 % 60, seconds % 60)
@@ -467,6 +539,7 @@ def report(s):
         % (_duration(s["span_s"]), s["lines"], s["minutes"], end)
     )
     lines.append(_clock_line(s["clock"]))
+    lines.extend(_laptop_lines(s["laptop"]))
     attached = "never attached"
     if s["attach_s"] is not None:
         attached = "attached after " + _duration(s["attach_s"])

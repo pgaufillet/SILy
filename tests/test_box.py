@@ -1,10 +1,18 @@
-"""Host configuration of the boxes (tools/box.py): network checks and templates."""
+"""Host configuration of the boxes (tools/box.py): network checks and
+templates; the RTC set and the laptop's anchor (``host`` line) of
+``configure`` and ``journal``, through a fake board whose journal is a real
+one (``sily.journal``) in a directory under build/, its board-side code run
+on the unix port against it."""
 
 import json
+import os
 import unittest
 
-from sily import config
+from sily import app, config, journal
 from tools import box
+
+DIR = "build/test_box"  # relative to the repository root, where the tests run
+BOOT = 7  # the fake board's boot number
 
 NETWORK = {"password": "secret words", "network": "club", "iterations": 10, "sf": 7}
 AP = {"prefix": "SILy", "password": "ap-words-7731"}
@@ -147,21 +155,89 @@ class Templates(unittest.TestCase):
         self.assertEqual(config.ap_ssid(ap["prefix"], cfg["name"]), "SILy-relay1")
 
 
+def _steps(cmd):
+    """The steps of an mpremote command after ``connect PORT``: [[word, ...]]."""
+    out = [[]]
+    for word in cmd[3:]:
+        if word == "+":
+            out.append([])
+        else:
+            out[-1].append(word)
+    return out
+
+
+def _fresh(path):
+    for name in ("build", path):
+        try:
+            os.mkdir(name)
+        except OSError:
+            pass
+    for name in os.listdir(path):
+        os.remove(path + "/" + name)
+
+
+def _stopped_journal(path, boot=BOOT):
+    """A boot's journal as the application leaves it at a stop: a boot
+    record, a minute record, the stop line, closed. Returns the Journal."""
+    _fresh(path)
+    j = journal.Journal(path, boot, lambda: 0)
+    j.open()
+    j.write(1000, "boot", {"role": "node", "address": 3, "utc": None})
+    j.write(61000, "min")
+    j.write(90000, "stop")
+    j.close()
+    return j
+
+
+class StubApp:
+    """``app.current`` after a stop: its boot, closed journal and clock."""
+
+    def __init__(self, boot, j, t=0):
+        self.boot = boot
+        self.journal = j
+        self.clock = self
+        self.t = t
+        self.closed = 0
+
+    def now(self):
+        return self.t
+
+    def close(self):
+        self.closed += 1
+
+
+def _exec(code, current, names=None):
+    """Run board code with app.current set to current; return its printed lines."""
+    lines = []
+    env = {"print": lambda *a: lines.append(" ".join([str(x) for x in a]))}
+    env.update(names or {})
+    was = app.current
+    app.current = current
+    try:
+        exec(code, env)
+    finally:
+        app.current = was
+    return lines
+
+
+T0 = 1763460000000  # 2025-11-18 10:00:00 UTC
+HEAD = "from sily import hw\nimport time\n"
+
+
 class Push(unittest.TestCase):
-    def test_copy_then_guard_cleared_then_rtc_read(self):
+    def test_copy_then_guard_cleared_then_anchor_read(self):
         cmd = box.push_commands("mpremote", "/dev/ttyACM0", "/tmp/x/config.json")
         self.assertEqual(cmd[:3], ["mpremote", "connect", "/dev/ttyACM0"])
-        steps = " ".join(cmd[3:]).split(" + ")
         self.assertEqual(
-            steps,
+            _steps(cmd),
             [
-                "fs cp /tmp/x/config.json :config.json",
-                "exec from sily import hw; hw.clear_guard()",
-                "exec " + box.read_code(),
+                ["resume", "fs", "cp", "/tmp/x/config.json", ":config.json"],
+                ["exec", "from sily import hw; hw.clear_guard()"],
+                ["exec", box.anchor_code()],
             ],
         )
 
-    def test_rtc_set_relative_then_read_then_reset(self):
+    def test_rtc_set_relative_then_read(self):
         cmd = box.clock_commands("mpremote", "/dev/ttyACM0", -1234)
         self.assertEqual(
             cmd,
@@ -175,8 +251,6 @@ class Push(unittest.TestCase):
                 "+",
                 "exec",
                 box.read_code(),
-                "+",
-                "reset",
             ],
         )
 
@@ -201,78 +275,374 @@ class Push(unittest.TestCase):
             code = code[len(head) :]
         out = {"hw": Hw, "time": Time, "print": lambda *a: lines.append(" ".join(map(str, a)))}
         exec(code, out)
-        self.assertEqual([box.reading(line) for line in lines], [T0 + 1, T0 + 2, T0 + 3])
+        self.assertEqual(
+            [box.reading(line) for line in lines],
+            [(T0 + k, None, None, None) for k in (1, 2, 3)],
+        )
         self.assertEqual(sleeps, [37, 37, 37])
         self.assertIsNone(box.reading("cp /tmp/x/config.json :config.json"))
         self.assertIsNone(box.reading("RTC not a number"))
+        self.assertIsNone(box.reading("RTC 12 7"))
+        self.assertEqual(box.reading("RTC 12 7 1 5000"), (12, 7, 1, 5000))
 
 
-T0 = 1763460000000  # 2025-11-18 10:00:00 UTC
+class BoardCode(unittest.TestCase):
+    """The board-side code of the anchor, run on the unix port against a
+    real journal and a stub ``app.current``."""
+
+    def setUp(self):
+        self.j = _stopped_journal(DIR)
+        self.path = DIR + "/" + journal.segment_name(self.j.number)
+
+    def _anchor(self, current):
+        sleeps = []
+
+        class Hw:
+            ms = T0
+
+            @classmethod
+            def utc_ms(cls):
+                cls.ms += 1
+                return cls.ms
+
+        def sleep_ms(ms):
+            sleeps.append(ms)
+            if current is not None:
+                current.t += ms
+
+        class Time:
+            pass
+
+        Time.sleep_ms = sleep_ms
+        code = box.anchor_code(4, 37)
+        self.assertTrue(code.startswith(HEAD), code)
+        lines = _exec(code[len(HEAD) :], current, {"hw": Hw, "time": Time})
+        self.assertEqual(sleeps, [37] * 4)
+        return lines
+
+    def test_anchor_readings_with_the_journal_clock(self):
+        current = StubApp(BOOT, self.j, 95000)
+        earlier = {"b": BOOT, "t": 92000, "k": "host", "utc": T0 - 3000, "rtc": T0 - 2990}
+        with open(self.path, "ab") as f:
+            f.write(box.host_text(earlier).encode())
+            f.write(b'{"b":7,"t":93000,"k":"ev","e":"x"}\n')
+        lines = self._anchor(current)
+        self.assertEqual(current.closed, 1)  # app.close(): idempotent on the board
+        readings = [box.reading(line) for line in lines]
+        self.assertEqual(
+            readings[1:],
+            [(T0 + 1 + k, BOOT, self.j.number, 95000 + 37 * k) for k in range(4)],
+        )
+        self.assertIsNone(readings[0])
+        self.assertEqual(box.previous(lines), earlier)
+
+    def test_anchor_readings_without_a_previous_host_line(self):
+        lines = self._anchor(StubApp(BOOT, self.j, 95000))
+        self.assertEqual(len(lines), 4)
+        self.assertIsNone(box.previous(lines))
+
+    def test_rtc_alone_without_the_application(self):
+        lines = self._anchor(None)  # safe mode, a skipped boot
+        self.assertEqual(lines[0], "HOST no journal clock: the application is not running")
+        self.assertEqual(
+            [box.reading(line) for line in lines[1:]],
+            [(T0 + 1 + k, None, None, None) for k in range(4)],
+        )
+
+    def _line(self, boot=BOOT):
+        line = {"b": boot, "t": 95000, "k": "host", "utc": T0, "rtc": T0 + 250, "n": 8}
+        line.update({"spread": 9, "set": -248, "check": 1})
+        return line
+
+    def test_append_after_the_stop_line(self):
+        current = StubApp(BOOT, self.j)
+        line = self._line()
+        code = box.append_code(BOOT, self.j.number, box.host_text(line))
+        self.assertEqual(_exec(code, current), [box.WRITTEN])
+        records, bad = journal.read(DIR)
+        self.assertEqual(bad, 0)
+        self.assertEqual([r["k"] for r in records], ["boot", "min", "stop", "host"])
+        self.assertEqual(records[-1], line)
+        self.assertEqual(current.closed, 1)
+
+    def test_append_refused_for_another_boot_or_segment(self):
+        text = box.host_text(self._line())
+        for current, segment in (
+            (StubApp(BOOT + 1, self.j), self.j.number),  # the board reset since
+            (StubApp(BOOT, self.j), self.j.number + 1),
+            (None, self.j.number),
+        ):
+            lines = _exec(box.append_code(BOOT, segment, text), current)
+            self.assertTrue(lines[0].startswith("HOST not written"), lines)
+        records, _ = journal.read(DIR)
+        self.assertEqual([r["k"] for r in records], ["boot", "min", "stop"])
+
+    def test_append_error_reported(self):
+        current = StubApp(BOOT, self.j)
+        os.remove(self.path)
+        os.rmdir(DIR)  # the segment's directory gone: open fails
+        lines = _exec(box.append_code(BOOT, self.j.number, "x\n"), current)
+        self.assertTrue(lines[0].startswith("HOST not written: OSError"), lines)
+
+
+def _pairs(delays, lag=5000000, error=250, boot=BOOT, segment=1):
+    """Anchor readings 37 ms apart from host time T0, each delays[k] ms in
+    transit; the board's t is the host's time less lag, its RTC error ms
+    ahead of the host."""
+    out = []
+    for k, d in enumerate(delays):
+        now = T0 + 37 * k
+        out.append((now + d, (now + error, boot, segment, now - lag)))
+    return out
+
+
+class HostLine(unittest.TestCase):
+    def test_the_lowest_host_minus_t(self):
+        pairs = _pairs([9, 4, 12, 2, 7, 11, 3, 6])
+        line, segment, refusal = box.host_line(pairs)
+        self.assertIsNone(refusal)
+        self.assertEqual(segment, 1)
+        # The fourth reading: the shortest transfer, 2 ms.
+        expected = {"b": BOOT, "t": T0 + 111 - 5000000, "k": "host", "utc": T0 + 113}
+        expected.update({"rtc": T0 + 111 + 250, "n": 8, "spread": 10, "set": None})
+        expected["check"] = None
+        self.assertEqual(line, expected)
+        decoded = json.loads(box.host_text(line))
+        self.assertEqual(decoded, expected)
+        self.assertTrue(box.host_text(line).endswith("}\n"))
+
+    def test_fewer_than_four_readings_refused(self):
+        pairs = _pairs([3, 2, 4])
+        self.assertEqual(
+            box.host_line(pairs), (None, None, "3 readings of the journal's clock, 4 needed")
+        )
+        line, _, _ = box.host_line(_pairs([3, 2, 4, 5]))
+        self.assertEqual(line["n"], 4)
+        # Readings without the journal's clock (no application) do not count.
+        rtc_only = [(host, (r[0], None, None, None)) for host, r in _pairs([1] * 8)]
+        self.assertEqual(
+            box.host_line(rtc_only), (None, None, "0 readings of the journal's clock, 4 needed")
+        )
+        self.assertEqual(box.host_line([])[2], "0 readings of the journal's clock, 4 needed")
+
+    def test_readings_of_another_boot_left_out(self):
+        pairs = _pairs([5, 5, 5]) + _pairs([1, 1, 1], boot=BOOT + 1)
+        self.assertEqual(box.host_line(pairs)[2], "3 readings of the journal's clock, 4 needed")
+
+    def test_rate_against_the_previous_host_line(self):
+        # The previous host line 10 min of t earlier: 200 ppm of it is
+        # 120 ms, plus the 10 ms slack.
+        pairs = _pairs([2, 2, 2, 2])
+        line, _, _ = box.host_line(pairs)
+        t = line["t"]
+        for utc_before, ok in (
+            (line["utc"] - 600000 + 130, True),  # t 130 ms fast
+            (line["utc"] - 600000 - 130, True),  # slow
+            (line["utc"] - 600000 + 131, False),
+            (line["utc"] - 600000 - 131, False),
+        ):
+            before = {"b": BOOT, "t": t - 600000, "k": "host", "utc": utc_before}
+            got, segment, refusal = box.host_line(pairs, before)
+            if ok:
+                self.assertEqual((got, refusal), (line, None))
+            else:
+                self.assertEqual((got, segment), (None, None))
+                self.assertTrue(refusal.startswith("the journal's clock "), refusal)
+                self.assertTrue("beyond 200 ppm and 10 ms" in refusal, refusal)
+        # A host line of another boot, or without t: no rate.
+        far = {"b": BOOT - 1, "t": t - 600000, "k": "host", "utc": T0 - 10**9}
+        self.assertEqual(box.host_line(pairs, far)[0], line)
+        self.assertEqual(box.host_line(pairs, {"b": BOOT, "k": "host"})[0], line)
+        # The journal's clock not advanced since: refused.
+        same = {"b": BOOT, "t": t, "k": "host", "utc": line["utc"]}
+        self.assertIsNone(box.host_line(pairs, same)[0])
+
+    def test_previous_host_line_among_the_board_lines(self):
+        lines = [
+            "HOST previous not json",
+            box.PREVIOUS + '{"b":7,"t":5,"k":"host","utc":9}',
+            "cp journal :x",
+        ]
+        self.assertEqual(box.previous(lines), {"b": 7, "t": 5, "k": "host", "utc": 9})
+        self.assertIsNone(box.previous(lines[2:]))
 
 
 class Board:
-    """A board's RTC, error ms off the host's clock, read through mpremote:
-    each reading's line reaches the host delays[i] ms after the board read it.
-    ``set`` False: the board ignores the setting."""
+    """A board through mpremote, its application stopped by the
+    connection's Ctrl-C (a real journal under build/, `_stopped_journal`):
+    its RTC error ms off the host's clock, its journal's clock t the host's
+    time less lag; each reading's line reaches the host delays[k] ms after
+    the board read it. ``set`` False: the board ignores the setting;
+    ``running`` False: no application (safe mode); previous: the boot's
+    earlier host line the board prints; status: the exit status of every
+    call; failing: {call index: exit status}."""
 
-    def __init__(self, error, delays, set=True, status=0):
+    def __init__(
+        self, error, delays, set=True, status=0, running=True, previous=None, failing=None
+    ):
         self.error = error
         self.delays = delays
         self.set = set
         self.status = status
+        self.previous = previous
+        self.failing = failing or {}
         self.commands = []
         self.now = T0  # the host's clock
+        self.lag = 5000000
+        self.j = _stopped_journal(DIR)
+        self.current = StubApp(BOOT, self.j) if running else None
+        self.copied = []
+        self.resets = 0
 
-    def readings(self):
+    def readings(self, anchor):
         pairs = []
         for d in self.delays:
-            pairs.append((self.now + d, self.now + self.error))
+            r = (self.now + self.error, None, None, None)
+            if anchor and self.current is not None:
+                r = (r[0], BOOT, self.j.number, self.now - self.lag)
+            pairs.append((self.now + d, r))
             self.now += box.READING_GAP_MS
         return pairs
 
     def __call__(self, cmd):
         self.commands.append(cmd)
-        if self.status:
-            return self.status, []
-        if "resume" in cmd:
-            code = cmd[cmd.index("exec") + 1]
-            delta = int(code.split("+ (")[1].split(")")[0])
-            if self.set:
-                self.error += delta
-            self.now += 1500  # the second call's start
-        return 0, self.readings()
+        status = self.failing.get(len(self.commands) - 1, self.status)
+        if status:
+            return status, [], []
+        pairs = []
+        lines = []
+        for step in _steps(cmd):
+            if step[0] == "resume":
+                step = step[1:]
+            if step[0] == "exec" and step[1] == box.anchor_code():
+                if self.current is None:
+                    lines.append("HOST no journal clock: the application is not running")
+                elif self.previous is not None:
+                    lines.append(box.PREVIOUS + json.dumps(self.previous))
+                pairs += self.readings(True)
+            elif step[0] == "exec" and step[1] == box.read_code():
+                pairs += self.readings(False)
+            elif step[0] == "exec" and step[1].startswith("from sily import hw; hw.set_utc("):
+                if self.set:
+                    self.error += int(step[1].split("+ (")[1].split(")")[0])
+            elif step[0] == "exec" and box.WRITTEN in step[1]:
+                lines += _exec(step[1], self.current)
+            elif step[:3] == ["fs", "cp", "-r"]:
+                self.copied.append(step[3:])
+            elif step == ["reset"]:
+                self.resets += 1
+        self.now += 1500  # the next call's start
+        return 0, pairs, lines
+
+    def records(self):
+        return journal.read(DIR)[0]
+
+
+def _kinds(board):
+    """The kind of each command the board received."""
+    out = []
+    for cmd in board.commands:
+        steps = _steps(cmd)
+        if steps[0][0] != "resume":
+            out.append("no resume")
+            continue
+        steps[0] = steps[0][1:]
+        words = []
+        for step in steps:
+            if step[0] != "exec":
+                words.append(" ".join(step[:2]))
+            elif step[1] == box.anchor_code():
+                words.append("anchor")
+            elif step[1] == box.read_code():
+                words.append("read")
+            elif "set_utc" in step[1]:
+                words.append("set")
+            elif box.WRITTEN in step[1]:
+                words.append("append")
+            else:
+                words.append(step[1])
+        out.append(" + ".join(words))
+    return out
+
+
+DELAYS = [9, 4, 12, 2, 7, 11, 3, 6]
 
 
 class Rtc(unittest.TestCase):
+    """``configure``: the RTC set, the host line written before the reset."""
+
     def configure(self, board):
         self.lines = []
         return box.configure("mpremote", "/dev/x", "/tmp/c.json", board, self.lines.append)
 
     def test_set_to_the_host_within_the_shortest_transfer(self):
-        delays = [9, 4, 12, 2, 7, 11, 3, 6]
-        board = Board(946684805000 - T0, delays)  # not set since a power cut: 2000-01-01
+        board = Board(946684805000 - T0, DELAYS)  # not set since a power cut: 2000-01-01
         self.assertEqual(self.configure(board), 0)
-        self.assertEqual(len(board.commands), 2)
-        self.assertEqual(board.commands[1][-1], "reset")
+        self.assertEqual(
+            _kinds(board),
+            [
+                "fs cp + from sily import hw; hw.clear_guard() + anchor",
+                "set + read",
+                "append + reset",
+            ],
+        )
+        self.assertEqual(board.resets, 1)
         # Ahead of the host by the shortest transfer of the first readings.
-        self.assertEqual(board.error, min(delays))
-        self.assertEqual(len(self.lines), 1)
+        self.assertEqual(board.error, min(DELAYS))
+        self.assertEqual(len(self.lines), 2)
         self.assertTrue(
             self.lines[0].startswith("rtc: read 2000-01-01 00:00:05.000 UTC"), self.lines
         )
         self.assertTrue("check: +0 ms" in self.lines[0], self.lines)
+        # The host line after the stop line of the old configuration's boot:
+        # the fourth reading, set and check.
+        records = board.records()
+        self.assertEqual([r["k"] for r in records], ["boot", "min", "stop", "host"])
+        host = records[-1]
+        delta = min(DELAYS) - (946684805000 - T0)
+        self.assertEqual((host["b"], host["t"]), (BOOT, T0 + 3 * 37 - board.lag))
+        self.assertEqual((host["utc"], host["rtc"]), (T0 + 113, 946684805000 + 111))
+        self.assertEqual(
+            (host["n"], host["spread"], host["set"], host["check"]), (8, 10, delta, 0)
+        )
+        self.assertTrue(self.lines[1].startswith("host line: boot 7, t="), self.lines)
+        self.assertTrue(self.lines[1].endswith(": written"), self.lines)
 
     def test_a_board_close_to_the_host(self):
-        board = Board(250, [5, 3, 8])
+        board = Board(250, [5, 3, 8, 4])
         self.assertEqual(self.configure(board), 0)
         self.assertEqual(board.error, 3)
         self.assertTrue("(-247 ms)" in self.lines[0], self.lines)
+        self.assertEqual((board.records()[-1]["set"], board.records()[-1]["check"]), (-247, 0))
+
+    def test_safe_mode_set_without_host_line(self):
+        board = Board(250, [5, 3, 8, 4], running=False)
+        self.assertEqual(self.configure(board), 0)
+        self.assertEqual(_kinds(board)[1:], ["set + read", "reset"])
+        self.assertEqual(board.error, 3)
+        self.assertEqual(
+            self.lines[1], "host line: not written, 0 readings of the journal's clock, 4 needed"
+        )
+        self.assertEqual([r["k"] for r in board.records()], ["boot", "min", "stop"])
+
+    def test_rate_refused_set_all_the_same(self):
+        # The boot's earlier host line 10 min of t before, the host's clock
+        # stepped by a second since.
+        t = T0 + 3 * 37 - 5000000
+        before = {"b": BOOT, "t": t - 600000, "k": "host", "utc": T0 + 113 - 601000}
+        board = Board(250, DELAYS, previous=before)
+        self.assertEqual(self.configure(board), 0)
+        self.assertEqual(_kinds(board)[2], "reset")
+        self.assertEqual(board.error, 2)
+        self.assertTrue(self.lines[1].startswith("host line: not written, the journal's clock"))
+        self.assertEqual(board.records()[-1]["k"], "stop")
 
     def test_setting_ignored_fails(self):
         board = Board(-60000, [2, 2, 2], set=False)
         self.assertEqual(self.configure(board), 1)
         self.assertTrue("check: +60002 ms" in self.lines[0], self.lines)
-        self.assertTrue(self.lines[1].startswith("rtc: check beyond 10 ms"), self.lines)
+        self.assertTrue(self.lines[-1].startswith("rtc: check beyond 10 ms"), self.lines)
+        self.assertEqual(board.resets, 1)
 
     def test_no_reading_no_setting(self):
         board = Board(0, [])
@@ -284,3 +654,73 @@ class Rtc(unittest.TestCase):
         board = Board(0, [1], status=2)
         self.assertEqual(self.configure(board), 2)
         self.assertEqual(len(board.commands), 1)
+
+
+class ReadBack(unittest.TestCase):
+    """``journal``: the end anchor, the RTC set, then the copy and the reset."""
+
+    def read(self, board):
+        self.lines = []
+        return box.read_journal("mpremote", "/dev/x", "build/out", board, self.lines.append)
+
+    def test_anchor_set_append_then_copy(self):
+        board = Board(250, DELAYS)
+        self.assertEqual(self.read(board), 0)
+        self.assertEqual(_kinds(board), ["anchor", "set + read", "append", "fs cp + reset"])
+        self.assertEqual(board.copied, [[":journal", "build/out"]])
+        self.assertEqual(board.resets, 1)
+        self.assertEqual(board.error, 2)
+        records = board.records()
+        self.assertEqual([r["k"] for r in records], ["boot", "min", "stop", "host"])
+        host = records[-1]
+        self.assertEqual(
+            (host["b"], host["t"], host["utc"]), (BOOT, T0 + 111 - board.lag, T0 + 113)
+        )
+        self.assertEqual((host["rtc"], host["set"], host["check"]), (T0 + 111 + 250, -248, 0))
+        self.assertEqual(len(self.lines), 1)
+        self.assertTrue(self.lines[0].endswith("check +0 ms: written"), self.lines)
+        self.assertTrue("RTC minus host +248 ms; RTC set by -248 ms" in self.lines[0])
+
+    def _refused(self, board, message):
+        self.assertEqual(self.read(board), 0)
+        self.assertEqual(_kinds(board), ["anchor", "fs cp + reset"])
+        self.assertEqual(board.copied, [[":journal", "build/out"]])
+        self.assertEqual(board.error, 250)  # not set
+        self.assertEqual(board.records()[-1]["k"], "stop")
+        self.assertEqual(self.lines, ["host line: not written, RTC not set: " + message])
+
+    def test_safe_mode_copied_without_anchor(self):
+        self._refused(
+            Board(250, DELAYS, running=False), "0 readings of the journal's clock, 4 needed"
+        )
+
+    def test_too_few_readings(self):
+        self._refused(Board(250, [3, 2, 4]), "3 readings of the journal's clock, 4 needed")
+
+    def test_rate_refused(self):
+        t = T0 + 3 * 37 - 5000000
+        before = {"b": BOOT, "t": t - 600000, "k": "host", "utc": T0 + 113 - 599000}
+        board = Board(250, DELAYS, previous=before)
+        self.assertEqual(self.read(board), 0)
+        self.assertEqual(_kinds(board), ["anchor", "fs cp + reset"])
+        self.assertEqual(board.error, 250)
+        self.assertTrue("beyond 200 ppm" in self.lines[0], self.lines)
+
+    def test_failed_readings_do_not_block_the_copy(self):
+        board = Board(250, DELAYS, failing={0: 1})
+        self.assertEqual(self.read(board), 0)
+        self.assertEqual(_kinds(board), ["anchor", "fs cp + reset"])
+        self.assertEqual(
+            self.lines, ["host line: not written, RTC not set: the readings failed (exit 1)"]
+        )
+
+    def test_failed_set_no_line_then_copy(self):
+        board = Board(250, DELAYS, failing={1: 1})
+        self.assertEqual(self.read(board), 0)
+        self.assertEqual(_kinds(board), ["anchor", "set + read", "fs cp + reset"])
+        self.assertEqual(board.records()[-1]["k"], "stop")
+
+    def test_failed_copy_reported(self):
+        board = Board(250, DELAYS, failing={3: 2})
+        self.assertEqual(self.read(board), 2)
+        self.assertEqual(board.records()[-1]["k"], "host")

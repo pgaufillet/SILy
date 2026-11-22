@@ -82,9 +82,10 @@ The previous Arduino version (v0.1.0) is on branch `arduino` and tag
   suites on several seeds (`seeds.py`) and the large-network suite
   (`large.py`), both outside `make test`.
 - `tools/box.py` — configuration of the boxes from the host (`config`:
-  one box and its RTC set to UTC, `make configure`; `check`: a whole
-  network), with the templates `tools/network.example.json` and
-  `tools/box.example.json`.
+  one box and its RTC set to UTC, `make configure`; `journal`: the
+  laptop's end anchor and the copy of a box's journal, `make journal`;
+  `check`: a whole network), with the templates
+  `tools/network.example.json` and `tools/box.example.json`.
 - `tools/sniff.py` — the host side of `make sniff`: the sniffer's lines
   stamped with the host's UTC into a capture file, stopped by Ctrl-C
   (CPython 3, mpremote); `tools/capture.py` — a capture as a trace for
@@ -147,7 +148,7 @@ make flash PORT=/dev/ttyACM0   # flash it
 make deploy PORT=/dev/ttyACM0  # copy src/ to the board and reset it (keeps /config.json)
 make box-check PORT=/dev/ttyACM0  # per-box hardware check (docs/hardware.md)
 make configure PORT=/dev/ttyACM0 NETWORK=<file> BOX=<file>  # the box's /config.json, RTC, reset
-make journal PORT=/dev/ttyACM0 OUT=build/box3  # copy the box's journal, reset it, print the summary
+make journal PORT=/dev/ttyACM0 OUT=build/box3  # laptop anchor, copy the box's journal, reset, summary
 make sniff PORT=/dev/ttyACM2 OUT=build/sniff/house.txt  # frames a box hears, until Ctrl-C
 make sniff-trace CAPTURE=build/sniff/house.txt NETWORK=<file> BOXES="<files>"  # its trace, check
 make field JOURNALS="build/run/base/journal build/run/box3/journal"  # one trace of the journals
@@ -403,8 +404,9 @@ journal), as in the templates `tools/network.example.json` and
 `tools/box.example.json`. `make configure` merges them, checks the result
 (every problem reported as `field: problem`), derives the frame key and its
 fingerprint on the host (no password on the boxes), writes `/config.json`,
-clears the start guard, sets the board's RTC to the host's UTC and resets
-the board (the clock below). `tools/box.py check --network
+clears the start guard, sets the board's RTC to the host's UTC, writes the
+laptop's anchor into the stopped boot's journal and resets the board (the
+clock below). `tools/box.py check --network
 NETWORK BOX...` checks a whole network: each box, unique addresses and
 access point names, one gateway (without `--network`, each box on its own
 fields).
@@ -504,10 +506,12 @@ record keeps that anchor for the run; a node moved to a battery loses it
 file stays open and is synced every `journal.sync_s`
 (300 s), after the boot record and at stop or crash: a power cut loses at
 most the last 5 minutes. `make journal PORT=... OUT=...` stops the
-application, copies the journal into `OUT/journal`, resets the board and
-prints a summary per boot (`tools/journal_summary.py`: build, span and
-end, clock (the UTC of the first line, the `clock` lines, the largest
-departure between consecutive anchors), attach time, parent changes,
+application, takes the laptop's end anchor (below), copies the journal
+into `OUT/journal`, resets the board and prints a summary per boot
+(`tools/journal_summary.py`: build, span and end, clock (the UTC of the
+first line, the `clock` lines, the largest departure between consecutive
+anchors), the laptop's anchor and the rate of `t` against it, attach
+time, parent changes,
 DODAG versions and root sequence,
 margins per link, frames dropped on purpose, counters, battery, write and
 sync stalls; display, access point and web server; reply turnaround; loop
@@ -549,6 +553,39 @@ more per hop beyond the second; the envelope follows the rate within a
 few ms (a change of rate by Δ ppm bends it by at most Δ times 7.5 min),
 and a late delivery at the first or last point of a node's boot is held
 within 200 ppm of the other points (`survey.RATE_PPM`), not followed.
+
+The laptop's anchors (`host` lines, `tools/box.py`): the host that runs
+`make configure` and `make journal`, offline or not, is the reference of
+an outing. Both commands stop the application (mpremote's Ctrl-C, then
+`resume`: no soft reset, the stopped application stays in memory) and
+read, with each RTC reading, the journal's clock (`t`) of that boot; the
+reading with the lowest host-minus-`t` difference is kept (the host's
+time at that `t` within the shortest transfer, 1 to 3 ms). After the RTC
+is set and checked, the host appends one line to the stopped boot's
+journal segment, in the journal's format: `{"b", "t", "k": "host",
+"utc"` (the host's time at `t`), `"rtc"` (the RTC there, before the
+set), `"n"` (readings kept), `"spread"` (of their host-minus-`t`, ms),
+`"set"` (ms added to the RTC, null when not set), `"check"` (the lowest
+host-minus-RTC difference after the set)`}`. No line, the reason printed
+(`host line: not written, ...`), when fewer than 4 readings carry `t`
+(safe mode, a skipped boot, a board never configured: the application
+is not running) or when `t` departs from the host's clock by more than
+200 ppm (plus 10 ms) since the boot's previous `host` line (the laptop's
+clock stepped between them). `make configure`'s line lands in the boot
+of the old configuration (another address, perhaps); without a line it
+sets the RTC all the same. `make journal` takes the end anchor before
+the copy: when its line passes these checks, it sets the RTC to the
+host's UTC (the next boot starts on the laptop's time) and writes the
+line with the set; otherwise it sets nothing (every set of the RTC is in
+a journal); the copy and the reset follow whatever happened. The
+summary prints the last `host` line of a boot (the RTC minus the host's
+clock there, the set and its check) and the rate of `t` against the
+host's clock since the boot's first `host` line, else since the `boot`
+record's `utc` (the RTC at boot: the host's time when a configure or a
+journal read set it before that boot's reset). The analysis
+(`tools/survey.py`, `tools/field.py`) does not use the `host` lines yet:
+it places the boots as above (the gateway's offsets, the `clock` lines,
+the `boot` record).
 
 A range survey (`tools/survey.py`) sets the journals of a walking box and
 of boxes at fixed positions against the walker's track. Before the walk,

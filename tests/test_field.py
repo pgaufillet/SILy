@@ -319,6 +319,26 @@ class Ends(unittest.TestCase):
             ],
         )
 
+    def test_host_line_after_the_stop(self):
+        # make journal's end anchor (tools/box.py) after the stop line: the
+        # boot still ends at the stop line.
+        host = {"utc": T0 + 21480, "rtc": T0 + 21490, "n": 8, "spread": 9, "set": -10}
+        runs = [
+            [
+                _boot(1, 5000, T0 + 5000),
+                _record(1, 15000, "min"),
+                _record(1, 20000, "stop"),
+                _record(1, 21500, "host", host),
+            ]
+        ]
+        self.assertEqual(
+            self._downs(runs),
+            [{"k": "down", "t": 20000, "n": 1, "how": "stop", "off": 280000}],
+        )
+        boots, counts = field.place(_boards(_gateway([[_gw_boot(1, 0, T0)]]), _node(runs)))
+        self.assertEqual([r["k"] for _, r in boots[1][0]["lines"]], ["boot", "min", "stop"])
+        self.assertEqual((counts[1]["placed"], counts[1]["lines"]), (1, 3))
+
     def test_reset_and_unknown(self):
         runs = [
             [_boot(1, 5000, T0 + 5000), _record(1, 15000, "min")],

@@ -218,6 +218,8 @@ class Clock(unittest.TestCase):
             _record(1, 5000, "clock", {"utc": T0 + 4930}),
             _record(1, 9000, "min"),
             _record(1, 9500, "clock", {"utc": None}),
+            # The laptop's anchor of tools/box.py: not used yet.
+            _record(1, 9800, "host", {"utc": T0 + 9000, "rtc": T0 + 9010}),
         ]
         self.assertEqual(survey.anchors(run), [(100, T0), (5000, T0 + 4930)])
         run[0]["utc"] = None  # the RTC not set
@@ -231,6 +233,8 @@ class Clock(unittest.TestCase):
         run = [
             _record(4, 500, "boot", {"utc": T0 + 2000}),
             _record(4, 10500, "min", {"nb": [_nb(3, 2)]}),
+            _record(4, 11000, "stop"),
+            _record(4, 11400, "host", {"utc": T0 + 9000, "rtc": T0 + 12900}),  # ignored
         ]
         rows, counts = survey.survey(self._board([run]), track, 3, {7: GARDEN})
         self.assertEqual(

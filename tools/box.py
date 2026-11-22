@@ -2,6 +2,7 @@
 """Configuration of the boxes from the host (CPython 3, mpremote).
 
     tools/box.py config NETWORK BOX --port PORT [--mpremote PATH]
+    tools/box.py journal OUT --port PORT [--mpremote PATH]
     tools/box.py check [--network NETWORK] BOX...
 
 Two kinds of JSON files, kept outside the repository (they hold the
@@ -19,11 +20,16 @@ refused by ``config`` and ``check``):
 ``config`` merges the two (``sily.config.board_config``: every error
 reported, a box overriding a network field refused), derives the frame key
 and fingerprint, then writes the result to the board's ``/config.json``
-with mpremote (its Ctrl-C stops a running application), clears the start
-guard (crash count, skip flag), sets the board's RTC to the host's UTC
-and resets the board, which starts the application: its ``boot`` record
+with mpremote (its Ctrl-C stops a running application; ``resume``: no
+soft reset, the stopped application stays in memory), clears the start
+guard, takes the laptop's anchor (below), sets the board's RTC to the
+host's UTC, writes the ``host`` line into the stopped boot's journal and
+resets the board, which starts the application: its ``boot`` record
 carries the RTC's time (``utc``), the journal's anchor until a power cut.
-``make configure PORT=... NETWORK=... BOX=...`` runs it.
+``make configure PORT=... NETWORK=... BOX=...`` runs it. The ``host``
+line lands in the boot of the old configuration (another address,
+perhaps); a board in safe mode or a fresh one has no application
+running: no line, the RTC set all the same.
 
 Setting the RTC (`configure`): the board prints `READINGS` readings of
 its RTC (``sily.hw.utc_ms``, ms since the Unix epoch through the
@@ -36,12 +42,43 @@ the port every 10 ms, the pipe; the gap spreads the readings over the
 poll's phases). A second
 call adds it to the RTC on the board (``hw.set_utc(hw.utc_ms() +
 delta)``: relative, so that the delay of the call itself does not
-count), reads the RTC again the same way as a check, then resets the
-board. The RTC ends ahead of the host's clock by that shortest transfer
-(1 to 3 ms expected: the readings spread over the poll's phases, 1.25 ms
-apart), less up to the millisecond truncated from the reading it adds
-to; the check's lowest difference beyond `RTC_TOLERANCE_MS` fails the
-command. The host's clock is as good as its own time service.
+count) and reads the RTC again the same way as a check; a third writes
+the ``host`` line and resets the board. The RTC ends ahead of the host's
+clock by that shortest transfer (1 to 3 ms expected: the readings spread
+over the poll's phases, 1.25 ms apart), less up to the millisecond
+truncated from the reading it adds to; the check's lowest difference
+beyond `RTC_TOLERANCE_MS` fails the command. The host's clock is as good
+as its own time service.
+
+The laptop's anchor (`anchor_code`, `host_line`): each reading also
+carries the journal's clock (``t`` of the stopped application,
+``app.current.clock``), its boot and journal segment; the reading with
+the lowest host minus ``t`` is kept, the host's time at that ``t``
+lying in [utc - transfer, utc]. Before the readings the board prints the
+boot's last ``host`` line, if any. The host appends one line to that
+segment (`append_code`: mode "ab", the boot and segment checked), in the
+journal's own format (``sily.journal``)::
+
+    {"b": boot, "t": t, "k": "host", "utc": host ms at t, "rtc": RTC ms
+     at t, "n": readings kept, "spread": their host minus t, max - min
+     (ms), "set": ms added to the RTC after the readings (null: not set),
+     "check": lowest host minus RTC after the set (null: none)}
+
+No line (the refusal printed, the rest of the command goes on): fewer
+than `MIN_READINGS` readings with ``t`` (the application not running:
+safe mode, a skipped boot, no journal), or a rate of ``t`` against the
+host's clock beyond `RATE_PPM` (plus `RATE_SLACK_MS`) since the boot's
+previous ``host`` line (the laptop's clock stepped between them).
+
+``journal`` (``make journal PORT=... OUT=...``): the end anchor, then
+the journal copied into ``OUT/journal`` and the board reset (the
+application starts again, in a new boot). Its Ctrl-C stops the
+application (a ``stop`` line, the journal synced and closed); readings
+as above; when the ``host`` line passes its checks, the RTC is set to
+the host's UTC and checked (the next boot starts on the laptop's time)
+and the line, with ``set`` and ``check``, appended; otherwise neither
+(every set of the RTC is in the journal). Then ``fs cp -r :journal OUT``
+and the reset, whatever happened before. Exit status: the copy's.
 
 ``check`` reads a set of box files (a whole network): each must merge with
 the network file or, without one, with `STAND_IN` in its place (a box's
@@ -61,7 +98,7 @@ def _parent(path):
 
 
 sys.path.insert(0, _parent(_parent(__file__)) + "/src")
-from sily import config, utc  # noqa: E402
+from sily import config, journal, utc  # noqa: E402
 
 # The template's password: a network file must replace it.
 EXAMPLE_PASSWORD = "replace with the network passphrase"
@@ -84,6 +121,7 @@ def _stand_in_derive(password, name, iterations):
 
 USAGE = (
     "usage: box.py config NETWORK BOX --port PORT [--mpremote PATH]\n"
+    "       box.py journal OUT --port PORT [--mpremote PATH]\n"
     "       box.py check [--network NETWORK] BOX..."
 )
 
@@ -209,6 +247,18 @@ READINGS = 8
 READING_GAP_MS = 37
 RTC_TOLERANCE_MS = 10
 READING = "RTC "  # prefix of a reading's line
+# The laptop's anchor (``host`` line): the fewest readings with the
+# journal's clock, the largest rate of that clock against the host's since
+# the boot's previous ``host`` line (ppm; the boards' crystals measured
+# within tens of ppm) and a slack for the two anchors' transfers (ms).
+MIN_READINGS = 4
+RATE_PPM = 200
+RATE_SLACK_MS = 10
+HOST = "host"  # kind of the line
+HOST_MARK = b'"k":"host"'  # in a host line as `host_text` writes it
+PREVIOUS = "HOST previous "  # prefix of the board's line with the boot's last host line
+WRITTEN = "HOST written"  # the board's line once the host line is appended
+SET_CODE = "from sily import hw; hw.set_utc(hw.utc_ms() + (%d))"
 
 
 def read_code(n=READINGS, gap_ms=READING_GAP_MS):
@@ -219,15 +269,96 @@ def read_code(n=READINGS, gap_ms=READING_GAP_MS):
     )
 
 
+def anchor_code(n=READINGS, gap_ms=READING_GAP_MS):
+    """Return the board's code of the anchor readings: the application
+    stopped (``app.close``, idempotent: mpremote's Ctrl-C has stopped it),
+    the boot's last ``host`` line printed (`PREVIOUS`, when its segment has
+    one), then n readings gap_ms apart, ``RTC <ms> <boot> <segment> <t>``
+    (the RTC, then the journal's clock), or ``RTC <ms>`` without the
+    application's journal (a ``HOST`` line says why)."""
+    return (
+        "from sily import hw\n"
+        "import time\n"
+        "k = None\n"
+        "try:\n"
+        " from sily import app, journal\n"
+        " a = app.current\n"
+        " app.close()\n"
+        " j = None if a is None else a.journal\n"
+        " if j is None or j.number is None:\n"
+        "  print('HOST no journal clock: the application is not running')\n"
+        " else:\n"
+        "  c = a.clock\n"
+        "  k = '%%d %%d' %% (a.boot, j.number)\n"
+        "  p = None\n"
+        "  r = b''\n"
+        "  f = open(j.directory + '/' + journal.segment_name(j.number), 'rb')\n"
+        "  try:\n"
+        "   while True:\n"
+        "    s = f.read(1024)\n"
+        "    if not s:\n"
+        "     break\n"
+        "    q = (r + s).split(b'\\n')\n"
+        "    r = q.pop()\n"
+        "    for s in q:\n"
+        "     if %r in s:\n"
+        "      p = s\n"
+        "  finally:\n"
+        "   f.close()\n"
+        "  if p:\n"
+        "   print(%r + p.decode().strip())\n"
+        "except Exception as e:\n"
+        " print('HOST error:', repr(e))\n"
+        "for i in range(%d):\n"
+        " if k is None:\n"
+        "  print(%r, hw.utc_ms())\n"
+        " else:\n"
+        "  print(%r, hw.utc_ms(), k, c.now())\n"
+        " time.sleep_ms(%d)"
+    ) % (HOST_MARK, PREVIOUS, n, READING.strip(), READING.strip(), gap_ms)
+
+
+def append_code(boot, segment, text):
+    """Return the board's code appending text (`host_text`) to the journal
+    segment segment (mode "ab") if the stopped application is that of boot
+    boot with its journal at that segment; it prints `WRITTEN`, else why
+    not, and never raises."""
+    return (
+        "try:\n"
+        " from sily import app, journal\n"
+        " a = app.current\n"
+        " app.close()\n"
+        " j = None if a is None else a.journal\n"
+        " if j is None or a.boot != %d or j.number != %d:\n"
+        "  print('HOST not written: the boot or its journal segment changed')\n"
+        " else:\n"
+        "  f = open(j.directory + '/' + journal.segment_name(j.number), 'ab')\n"
+        "  try:\n"
+        "   f.write(%r)\n"
+        "  finally:\n"
+        "   f.close()\n"
+        "  print(%r)\n"
+        "except Exception as e:\n"
+        " print('HOST not written:', repr(e))"
+    ) % (boot, segment, text.encode(), WRITTEN)
+
+
+def anchor_commands(mpremote, port):
+    """Return the mpremote command of the anchor readings (`anchor_code`;
+    ``resume``: no soft reset, the stopped application kept)."""
+    return [mpremote, "connect", port, "resume", "exec", anchor_code()]
+
+
 def push_commands(mpremote, port, local):
     """Return the mpremote command writing local as the board's /config.json.
 
-    Then the start guard cleared and the RTC read (`read_code`).
+    Then the start guard cleared and the anchor readings (`anchor_code`).
     """
     return [
         mpremote,
         "connect",
         port,
+        "resume",
         "fs",
         "cp",
         local,
@@ -237,37 +368,66 @@ def push_commands(mpremote, port, local):
         "from sily import hw; hw.clear_guard()",
         "+",
         "exec",
-        read_code(),
+        anchor_code(),
     ]
 
 
 def clock_commands(mpremote, port, delta_ms):
     """Return the mpremote command adding delta_ms to the board's RTC, then
-    reading it again (`read_code`) and resetting the board (the application
-    starts)."""
+    reading it again (`read_code`)."""
     return [
         mpremote,
         "connect",
         port,
         "resume",
         "exec",
-        "from sily import hw; hw.set_utc(hw.utc_ms() + (%d))" % delta_ms,
+        SET_CODE % delta_ms,
         "+",
         "exec",
         read_code(),
-        "+",
-        "reset",
     ]
 
 
+def append_commands(mpremote, port, append):
+    """Return the mpremote command running append (`append_code`)."""
+    return [mpremote, "connect", port, "resume", "exec", append]
+
+
+def reset_commands(mpremote, port, append=None):
+    """Return the mpremote command running append (`append_code`; None:
+    none), then resetting the board (the application starts)."""
+    cmd = [mpremote, "connect", port, "resume"]
+    if append is not None:
+        cmd += ["exec", append, "+"]
+    return cmd + ["reset"]
+
+
+def copy_commands(mpremote, port, out):
+    """Return the mpremote command copying the board's journal into
+    out/journal, then resetting the board (the application starts)."""
+    return [mpremote, "connect", port, "resume", "fs", "cp", "-r", ":journal", out, "+", "reset"]
+
+
 def reading(line):
-    """Return the ms of an RTC reading's line, None for another line."""
+    """Return (RTC ms, boot, segment, t) of a reading's line (`read_code`,
+    `anchor_code`: the last three None without the journal's clock), None
+    for another line."""
     if not line.startswith(READING):
         return None
     try:
-        return int(line[len(READING) :])
+        fields = [int(x) for x in line[len(READING) :].split()]
     except ValueError:
         return None
+    if len(fields) == 1:
+        return fields[0], None, None, None
+    if len(fields) == 4:
+        return tuple(fields)
+    return None
+
+
+def rtc_pairs(pairs):
+    """Return [(host ms, RTC ms)] of readings [(host ms, `reading`)]."""
+    return [(host, r[0]) for host, r in pairs]
 
 
 def lowest(pairs):
@@ -277,14 +437,108 @@ def lowest(pairs):
     return min([host - board for host, board in pairs])
 
 
+def previous(lines):
+    """Return the boot's last ``host`` line among the board's lines
+    (`PREVIOUS`, decoded), None without one."""
+    found = None
+    for line in lines:
+        if not line.startswith(PREVIOUS):
+            continue
+        try:
+            obj = json.loads(line[len(PREVIOUS) :])
+        except ValueError:
+            continue
+        if type(obj) is dict:
+            found = obj
+    return found
+
+
+def _rate_refusal(before, line):
+    # The refusal of line against the boot's previous host line before, or None.
+    t0 = before.get("t")
+    ms0 = before.get("utc")
+    if type(t0) is not int or type(ms0) is not int:
+        return None
+    dt = line["t"] - t0
+    departure = dt - (line["utc"] - ms0)
+    if dt > 0 and abs(departure) <= RATE_SLACK_MS + RATE_PPM * dt // 1000000:
+        return None
+    return (
+        "the journal's clock %+d ms against the host's over %d ms since the boot's"
+        " previous host line (t=%d), beyond %d ppm and %d ms: has the host's clock"
+        " stepped?" % (departure, dt, t0, RATE_PPM, RATE_SLACK_MS)
+    )
+
+
+def host_line(pairs, before=None):
+    """Return (line, segment, refusal) of the anchor readings [(host ms,
+    `reading`)] and the boot's previous ``host`` line before (decoded, or
+    None): line the ``host`` line's fields (``set`` and ``check`` None) of
+    the reading with the lowest host minus ``t``, segment its journal
+    segment, refusal None; or None, None and why no line (module
+    documentation)."""
+    timed = [(host, r) for host, r in pairs if r[3] is not None]
+    if timed:
+        first = timed[0][1]
+        timed = [(host, r) for host, r in timed if r[1] == first[1] and r[2] == first[2]]
+    if len(timed) < MIN_READINGS:
+        return (
+            None,
+            None,
+            "%d readings of the journal's clock, %d needed"
+            % (
+                len(timed),
+                MIN_READINGS,
+            ),
+        )
+    lags = [host - r[3] for host, r in timed]
+    host, r = timed[lags.index(min(lags))]
+    line = {"b": r[1], "t": r[3], "k": HOST, "utc": host, "rtc": r[0], "n": len(timed)}
+    line.update({"spread": max(lags) - min(lags), "set": None, "check": None})
+    if before is not None and before.get("b") == line["b"]:
+        refusal = _rate_refusal(before, line)
+        if refusal is not None:
+            return None, None, refusal
+    return line, r[2], None
+
+
+def host_text(line):
+    """Return the journal line (``sily.journal``'s format) of a host line's fields."""
+    return json.dumps(line, separators=journal.SEPARATORS) + "\n"
+
+
+def _signed(ms):
+    return "none" if ms is None else "%+d ms" % ms
+
+
+def host_report(line, written):
+    """Return the terminal line of host line line, written or not."""
+    return (
+        "host line: boot %d, t=%d at %s UTC (lowest host minus t of %d readings, spread"
+        " %d ms), RTC minus host %+d ms; RTC set by %s, check %s: %s"
+        % (
+            line["b"],
+            line["t"],
+            utc.text(line["utc"]),
+            line["n"],
+            line["spread"],
+            line["rtc"] - line["utc"],
+            _signed(line["set"]),
+            _signed(line["check"]),
+            "written" if written else "NOT written (the board's line above says why)",
+        )
+    )
+
+
 def run_stamped(cmd, echo=print):
-    """Run cmd; return (exit status, [(host ms at arrival, board ms)]) of the
-    RTC readings among its lines, the other lines echoed."""
+    """Run cmd; return (exit status, [(host ms at arrival, `reading`)], other
+    lines) of its lines, the other lines echoed."""
     import subprocess
     import time
 
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, bufsize=0)
     pairs = []
+    others = []
     while True:
         raw = proc.stdout.readline()  # unbuffered: returns at the line's end
         if not raw:
@@ -294,40 +548,91 @@ def run_stamped(cmd, echo=print):
         board = reading(line)
         if board is None:
             echo(line)
+            others.append(line)
         else:
             pairs.append((host, board))
-    return proc.wait(), pairs
+    return proc.wait(), pairs, others
 
 
 def configure(mpremote, port, local, run=run_stamped, echo=print):
-    """Write local as the board's /config.json, clear its start guard, set its
-    RTC to the host's UTC and reset it (module documentation); return the
-    exit status. run(cmd) -> (status, [(host ms, board ms)]): `run_stamped`."""
-    status, before = run(push_commands(mpremote, port, local))
+    """Write local as the board's /config.json, clear its start guard, take
+    the laptop's anchor, set its RTC to the host's UTC, write the ``host``
+    line and reset the board (module documentation); return the exit
+    status. run(cmd) -> (status, [(host ms, `reading`)], other lines):
+    `run_stamped`."""
+    status, before, lines = run(push_commands(mpremote, port, local))
     if status:
         return status
-    delta = lowest(before)
+    rtc = rtc_pairs(before)
+    delta = lowest(rtc)
     if delta is None:
         echo("rtc: no reading from the board: not set, not reset")
         return 1
-    status, after = run(clock_commands(mpremote, port, delta))
+    line, segment, refusal = host_line(before, previous(lines))
+    status, after, _ = run(clock_commands(mpremote, port, delta))
     if status:
         return status
-    check = lowest(after)
+    check = lowest(rtc_pairs(after))
     echo(
         "rtc: read %s UTC, set to the host's (%+d ms); check: %s ms (lowest host minus"
         " board of %d readings, their transfer included)"
         % (
-            utc.text(before[0][1]),
+            utc.text(rtc[0][1]),
             delta,
             "none" if check is None else "%+d" % check,
             len(after),
         )
     )
+    append = None
+    if line is None:
+        echo("host line: not written, %s" % refusal)
+    else:
+        line["set"] = delta
+        line["check"] = check
+        append = append_code(line["b"], segment, host_text(line))
+    status, _, lines = run(reset_commands(mpremote, port, append))
+    if line is not None:
+        echo(host_report(line, WRITTEN in lines))
+    if status:
+        return status
     if check is None or abs(check) > RTC_TOLERANCE_MS:
         echo("rtc: check beyond %d ms: the boot record's utc would be off" % RTC_TOLERANCE_MS)
         return 1
     return 0
+
+
+def read_journal(mpremote, port, out, run=run_stamped, echo=print):
+    """Take the end anchor of the stopped application; when its ``host``
+    line passes its checks, set the RTC to the host's UTC and append the
+    line; then copy the journal into out/journal and reset the board,
+    whatever happened before (module documentation). Return the copy's
+    exit status. run: as `configure`."""
+    status, pairs, lines = run(anchor_commands(mpremote, port))
+    line = None
+    if status:
+        echo("host line: not written, RTC not set: the readings failed (exit %d)" % status)
+    else:
+        line, segment, refusal = host_line(pairs, previous(lines))
+        if line is None:
+            echo("host line: not written, RTC not set: %s" % refusal)
+    if line is not None:
+        delta = lowest(rtc_pairs(pairs))
+        status, after, _ = run(clock_commands(mpremote, port, delta))
+        if status:
+            echo("host line: not written: setting the RTC failed (exit %d)" % status)
+        else:
+            line["set"] = delta
+            line["check"] = lowest(rtc_pairs(after))
+            append = append_code(line["b"], segment, host_text(line))
+            status, _, lines = run(append_commands(mpremote, port, append))
+            echo(host_report(line, not status and WRITTEN in lines))
+            if line["check"] is None or abs(line["check"]) > RTC_TOLERANCE_MS:
+                echo(
+                    "rtc: check beyond %d ms: the next boot record's utc would be off"
+                    % RTC_TOLERANCE_MS
+                )
+    status, _, _ = run(copy_commands(mpremote, port, out))
+    return status
 
 
 def _config(network_path, box_path, port, mpremote):
@@ -364,6 +669,15 @@ def _config(network_path, box_path, port, mpremote):
         return configure(mpremote, port, local)
 
 
+def _journal(out, port, mpremote):
+    import os
+
+    if not os.path.isdir(out):
+        print("%s: not a directory" % out)
+        return 2
+    return read_journal(mpremote, port, out)
+
+
 def _check(network_path, box_paths):
     errors = []
     network = None
@@ -394,12 +708,18 @@ def main(argv):
     c.add_argument("box")
     c.add_argument("--port", required=True)
     c.add_argument("--mpremote", default="mpremote")
+    r = commands.add_parser("journal")
+    r.add_argument("out")
+    r.add_argument("--port", required=True)
+    r.add_argument("--mpremote", default="mpremote")
     k = commands.add_parser("check")
     k.add_argument("--network")
     k.add_argument("boxes", nargs="+")
     args = parser.parse_args(argv[1:])
     if args.command == "config":
         return _config(args.network, args.box, args.port, args.mpremote)
+    if args.command == "journal":
+        return _journal(args.out, args.port, args.mpremote)
     return _check(args.network, args.boxes)
 
 
