@@ -93,6 +93,9 @@ The previous Arduino version (v0.1.0) is on branch `arduino` and tag
   sniff-trace`, the unix port; *Field capture*).
 - `tools/journal_summary.py` — summary of a journal read back from a box
   (`make journal`), per boot (CPython 3 or the unix port).
+- `tools/sntp.py` — the laptop's clock against NTP (SNTP), for the
+  `host` lines of `tools/box.py`; alone, one line: the laptop's clock
+  minus NTP (CPython 3).
 - `tools/survey.py` — range survey: the links between a walking box and
   boxes at fixed positions by distance, from their journals and the
   walker's GPX track; the boxes' clocks in UTC, a node's through the
@@ -566,7 +569,13 @@ journal segment, in the journal's format: `{"b", "t", "k": "host",
 "utc"` (the host's time at `t`), `"rtc"` (the RTC there, before the
 set), `"n"` (readings kept), `"spread"` (of their host-minus-`t`, ms),
 `"set"` (ms added to the RTC, null when not set), `"check"` (the lowest
-host-minus-RTC difference after the set)`}`. No line, the reason printed
+host-minus-RTC difference after the set), `"ntp"` (the host's clock
+minus NTP, ms), `"ntp_rtt"` (that sample's round trip, ms)`}`: the
+laptop's own error against UTC, measured beside the board's commands
+when it is online (`tools/sntp.py`: the lowest-delay sample of a few
+SNTP queries to each server, the pool's by default; `NTP=<server,...>`
+or `NTP=off` on the command line), null offline, the command then at
+most 2 s slower. No line, the reason printed
 (`host line: not written, ...`), when fewer than 4 readings carry `t`
 (safe mode, a skipped boot, a board never configured: the application
 is not running) or when `t` departs from the host's clock by more than
@@ -582,7 +591,10 @@ summary prints the last `host` line of a boot (the RTC minus the host's
 clock there, the set and its check) and the rate of `t` against the
 host's clock since the boot's first `host` line, else since the `boot`
 record's `utc` (the RTC at boot: the host's time when a configure or a
-journal read set it before that boot's reset). The analysis
+journal read set it before that boot's reset), and the rate against NTP
+when both ends carry `ntp` (for the `boot` record's `utc`, that of the
+previous boot's last `host` line with a set): over minutes, the only
+meaningful one, the laptop's clock moving by tens of ms. The analysis
 (`tools/survey.py`, `tools/field.py`) does not use the `host` lines yet:
 it places the boots as above (the gateway's offsets, the `clock` lines,
 the `boot` record).

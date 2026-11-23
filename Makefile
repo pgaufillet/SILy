@@ -85,6 +85,13 @@ PYTHON ?= $(VENV)/bin/python
 # application starts again, in a new segment), then the summary printed.
 JOURNAL_OUT = $(if $(filter command line,$(origin OUT)),$(OUT),build/journal)
 
+# The host's clock against NTP in the `host` line of `make configure` and
+# `make journal` (tools/sntp.py): NTP, the servers, comma-separated (unset:
+# the pool's, 0 to 2.pool.ntp.org), or off for none. Offline, the line's
+# `ntp` and `ntp_rtt` are null and the command waits at most 2 s more.
+NTP ?=
+NTP_OPTION = $(if $(NTP),--ntp $(NTP))
+
 # Field capture (`make sniff`, tools/sniff.py, src/sily/sniff.py): the board
 # at PORT, configured as a box, its application stopped, prints every frame
 # it hears; each line, stamped with the host's UTC, goes into SNIFF_OUT (OUT
@@ -248,6 +255,7 @@ help:
 	@echo "make box-check PORT=<dev> [BATTERY=0 HOLD=15]  per-box hardware check (docs/hardware.md)"
 	@echo "make configure PORT=<dev> NETWORK=<file> BOX=<file>  write the box's /config.json, reset"
 	@echo "make journal PORT=<dev> [OUT=build/journal]  laptop anchor, copy the box's journal, reset, summary"
+	@echo "  configure, journal: [NTP=<server,...>|off] the laptop's clock against NTP (default: the pool)"
 	@echo "make sniff PORT=<dev> [OUT=build/sniff/capture.txt]  frames heard by a box, until Ctrl-C"
 	@echo "make sniff-trace [CAPTURE=...] [NETWORK=<file>] [BOXES=\"<files>\"] [OUT=<trace>]  capture"
 	@echo "                          to trace (tools/traceview.html), per box counts, ciphertext check"
@@ -351,11 +359,13 @@ box-check:
 configure:
 	@test -n "$(NETWORK)" && test -n "$(BOX)" || \
 		{ echo "make configure PORT=<dev> NETWORK=<file> BOX=<file>"; exit 2; }
-	$(PYTHON) tools/box.py config $(NETWORK) $(BOX) --port $(PORT) --mpremote $(MPREMOTE)
+	$(PYTHON) tools/box.py config $(NETWORK) $(BOX) --port $(PORT) --mpremote $(MPREMOTE) \
+		$(NTP_OPTION)
 
 journal:
 	rm -rf $(JOURNAL_OUT)/journal && mkdir -p $(JOURNAL_OUT)
-	$(PYTHON) tools/box.py journal $(JOURNAL_OUT) --port $(PORT) --mpremote $(MPREMOTE)
+	$(PYTHON) tools/box.py journal $(JOURNAL_OUT) --port $(PORT) --mpremote $(MPREMOTE) \
+		$(NTP_OPTION)
 	$(PYTHON) tools/journal_summary.py $(JOURNAL_OUT)/journal
 
 sniff:

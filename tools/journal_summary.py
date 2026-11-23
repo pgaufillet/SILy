@@ -29,7 +29,12 @@ lines of one boot number, in order):
   against the host's clock (ppm, positive when fast) since the boot's
   first ``host`` line, else since the ``boot`` record's ``utc`` (the RTC
   at boot: the host's time when ``make configure`` or ``make journal``
-  set it before that boot's reset, else a phone's or a stale one);
+  set it before that boot's reset, else a phone's or a stale one); and
+  the rate against NTP when both ends carry the host's clock minus NTP
+  (``ntp``; for the ``boot`` record's ``utc``, that of the previous
+  boot's last ``host`` line with a ``set``, the RTC set to the host's
+  time then reset), each end's ``utc`` less its ``ntp``: over minutes,
+  the meaningful one (the laptop's own clock moves by tens of ms);
 - the time from boot to the first attachment, the parent changes and
   detaches (events of the 1 Hz poll), the failures of own messages;
 - the DODAG versions held and the root sequence (``ver``, ``seq`` of the
@@ -115,8 +120,10 @@ def _event(r, name):
     return r["k"] == "ev" and r.get("e") == name
 
 
-def summarise(run):
-    """Return the summary (a dict) of the records of one boot."""
+def summarise(run, previous=None):
+    """Return the summary (a dict) of the records of one boot; previous:
+    those of the boot before it in the journal (None: none), for the NTP
+    offset of the RTC's set before this boot's reset (`set_before`)."""
     lines = len(run)
     hosts = [r for r in run if r["k"] == HOST]
     run = [r for r in run if r["k"] != HOST] or run  # the figures without them
@@ -134,7 +141,7 @@ def summarise(run):
     }
     t0 = first["t"]
     s["clock"] = clock(run, boot)
-    s["laptop"] = laptop(hosts, boot)
+    s["laptop"] = laptop(hosts, boot, set_before(previous, s["boot"]))
     attach = [r for r in run if _event(r, "attach")]
     s["attach_s"] = (attach[0]["t"] - t0) / 1000 if attach else None
     parents = []
@@ -216,28 +223,52 @@ def clock(run, boot):
     return ms - (t - run[0]["t"]), "clock" if lines else "boot", len(lines), largest
 
 
-def laptop(hosts, boot):
-    """Return the laptop's anchors of one boot, its ``host`` lines, and its
-    boot record (or None): None without one, else {``lines``: their
-    number, ``end``: the last one, ``rate``: (ppm of ``t`` against the
-    host's clock, positive when fast; over ms of the host's clock; "host"
-    since the first ``host`` line or "boot" since the boot record's
-    ``utc``), None without a reference}."""
+def set_before(previous, b):
+    """Return the last ``host`` line with a ``set`` (not null) of previous,
+    the records of the boot before boot b; None without one, or when
+    previous is not boot b - 1 (a boot in between, its RTC unknown)."""
+    if not previous or type(b) is not int or previous[0].get("b") != b - 1:
+        return None
+    found = None
+    for r in previous:
+        if r["k"] == HOST and r.get("set") is not None:
+            found = r
+    return found
+
+
+def laptop(hosts, boot, before=None):
+    """Return the laptop's anchors of one boot, its ``host`` lines, its
+    boot record (or None) and the previous boot's last ``host`` line with
+    a set (`set_before`, or None): None without an anchor, else
+    {``lines``: their number, ``end``: the last one, ``rate``: (ppm of
+    ``t`` against the host's clock, positive when fast; over ms of the
+    host's clock; "host" since the first ``host`` line or "boot" since the
+    boot record's ``utc``), None without a reference; ``ntp``: (ppm of
+    ``t`` against NTP over the same span; the host's clock minus NTP at
+    its start and at its end, ms), None unless both carry it}."""
     hosts = [r for r in hosts if type(r.get("t")) is int and type(r.get("utc")) is int]
     if not hosts:
         return None
     end = hosts[-1]
     reference = None
     if len(hosts) > 1:
-        reference = (hosts[0]["t"], hosts[0]["utc"], "host")
+        reference = (hosts[0]["t"], hosts[0]["utc"], "host", hosts[0].get("ntp"))
     elif boot is not None and type(boot.get("utc")) is int:
-        reference = (boot["t"], boot["utc"], "boot")
+        offset = None if before is None else before.get("ntp")
+        reference = (boot["t"], boot["utc"], "boot", offset)
     rate = None
+    ntp = None
     if reference is not None:
-        span = end["utc"] - reference[1]
+        t0, ms0, since, ntp0 = reference
+        span = end["utc"] - ms0
         if span > 0:
-            rate = ((end["t"] - reference[0] - span) * 1000000 / span, span, reference[2])
-    return {"lines": len(hosts), "end": end, "rate": rate}
+            rate = ((end["t"] - t0 - span) * 1000000 / span, span, since)
+        ntp1 = end.get("ntp")
+        if rate is not None and type(ntp0) is int and type(ntp1) is int:
+            span = (end["utc"] - ntp1) - (ms0 - ntp0)
+            if span > 0:
+                ntp = ((end["t"] - t0 - span) * 1000000 / span, ntp0, ntp1)
+    return {"lines": len(hosts), "end": end, "rate": rate, "ntp": ntp}
 
 
 def dodag(minutes):
@@ -487,6 +518,11 @@ def _laptop_lines(h):
                 "the boot's first host line" if since == "host" else "the boot record's utc",
             )
         )
+    if h["ntp"] is not None:
+        lines.append(
+            "    t against NTP %+.1f ppm (laptop minus NTP %+d ms at the start, %+d ms at the end)"
+            % h["ntp"]
+        )
     return lines
 
 
@@ -617,19 +653,21 @@ def report(s):
     return lines
 
 
-def main(argv):
+def main(argv, out=print):
     if len(argv) != 2:
-        print("usage: journal_summary.py DIR")
+        out("usage: journal_summary.py DIR")
         return 2
     records, bad = journal.read(argv[1])
     if not records:
-        print("%s: no journal line" % argv[1])
+        out("%s: no journal line" % argv[1])
         return 1
+    previous = None
     for run in boots(records):
-        for line in report(summarise(run)):
-            print(line)
+        for line in report(summarise(run, previous)):
+            out(line)
+        previous = run
     if bad:
-        print("%d lines skipped (truncated or malformed)" % bad)
+        out("%d lines skipped (truncated or malformed)" % bad)
     return 0
 
 

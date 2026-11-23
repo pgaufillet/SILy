@@ -364,6 +364,95 @@ class Summary(unittest.TestCase):
         self.assertFalse(any("t against the laptop" in line for line in lines), lines)
         self.assertIsNone(journal_summary.summarise(self.runs[0])["laptop"])
 
+    def test_rate_against_ntp(self):
+        # The board's clock 50 ppm fast against NTP over 3 h; the laptop's
+        # clock 20 ms ahead more at the end (+3 ms, then +23 ms against
+        # NTP): against the laptop, 48.1 ppm.
+        now = 1794929400000  # 2026-11-17 15:30:00 UTC
+        boot = {"b": 4, "t": 800, "k": "boot", "role": "node", "utc": now}
+        end = {"b": 4, "t": 800 + 10800540, "k": "host", "utc": now + 10800020, "rtc": now}
+        end.update({"n": 8, "spread": 9, "set": -510, "check": 1, "ntp": 23, "ntp_rtt": 31})
+        run = [boot, {"b": 4, "t": 10801000, "k": "stop"}, end]
+        # make configure's line before this boot's reset: the RTC set to
+        # the laptop's time, 3 ms ahead of NTP; then a line without a set.
+        setter = {"b": 3, "t": 5000, "k": "host", "utc": now - 4000, "set": 12, "ntp": 3}
+        previous = [{"b": 3, "t": 0, "k": "boot"}, setter, dict(setter, set=None, ntp=40)]
+        s = journal_summary.summarise(run, previous)
+        self.assertEqual(s["laptop"]["ntp"], (50.0, 3, 23))
+        rate = s["laptop"]["rate"]
+        self.assertEqual((round(rate[0], 3), rate[1:]), (48.148, (10800020, "boot")))
+        lines = journal_summary.report(s)
+        self.assertEqual(
+            lines[4:6],
+            [
+                "    t against the laptop +48.1 ppm over 3:00:00 since the boot record's utc",
+                "    t against NTP +50.0 ppm (laptop minus NTP +3 ms at the start, +23 ms at"
+                " the end)",
+            ],
+        )
+        # Two host lines of the boot: the first is the reference.
+        # Its t on the laptop's clock, 30 ms more on NTP's over 600 s.
+        first = dict(end, t=end["t"] - 600030, utc=end["utc"] - 600030, ntp=-7)
+        s = journal_summary.summarise([boot, first, end])
+        self.assertEqual(s["laptop"]["rate"], (0.0, 600030, "host"))
+        self.assertEqual(s["laptop"]["ntp"], (50.0, -7, 23))
+        # An end without the sample, a previous line without it, a previous
+        # boot that is not the one before (a boot in between): no rate
+        # against NTP, the laptop's alone.
+        for r, before in (
+            (run[:2] + [dict(end, ntp=None)], previous),
+            (run[:2] + [{k: v for k, v in end.items() if k != "ntp"}], previous),
+            (run, previous[:1] + [dict(setter, ntp=None)]),
+            (run, [dict(x, b=2) for x in previous]),
+            (run, None),
+        ):
+            s = journal_summary.summarise(r, before)
+            self.assertIsNone(s["laptop"]["ntp"])
+            self.assertIsNotNone(s["laptop"]["rate"])
+            lines = journal_summary.report(s)
+            self.assertFalse(any("t against NTP" in line for line in lines), lines)
+
+    def test_rate_against_ntp_across_boots(self):
+        # The journal as read back: make configure's line, with its set, at
+        # the end of boot 3; boot 4 from the RTC so set, to its end anchor
+        # (as in test_rate_against_ntp); then boot 3's line without the sample.
+        path = DIR + "_ntp"
+        now = 1794929400000  # 2026-11-17 15:30:00 UTC
+        host = {"rtc": now, "n": 8, "spread": 9, "check": 1, "ntp_rtt": 31}
+        line = (
+            "    t against NTP +50.0 ppm (laptop minus NTP +3 ms at the start, +23 ms at the end)"
+        )
+        for ntp, expected in ((3, True), (None, False)):
+            try:
+                os.mkdir(path)
+            except OSError:
+                for name in os.listdir(path):
+                    os.remove(path + "/" + name)
+            for b, lines in (
+                (
+                    3,
+                    [(0, "boot", {}), (5000, "host", dict(host, utc=now - 4000, set=12, ntp=ntp))],
+                ),
+                (
+                    4,
+                    [
+                        (800, "boot", {"utc": now}),
+                        (10801340, "host", dict(host, utc=now + 10800020)),
+                    ],
+                ),
+            ):
+                j = journal.Journal(path, b, lambda: 0)
+                j.open()
+                for t, kind, fields in lines:
+                    if b == 4 and kind == "host":
+                        fields.update(set=-510, ntp=23)
+                    j.write(t, kind, fields)
+                j.close()
+            out = []
+            self.assertEqual(journal_summary.main(["journal_summary.py", path], out.append), 0)
+            self.assertEqual(line in out, expected, out)
+            self.assertTrue(any("t against the laptop +48.1 ppm" in x for x in out), out)
+
     def test_power_cut_boot(self):
         s = journal_summary.summarise(self.runs[1])
         self.assertEqual((s["boot"], s["end"], s["attach_s"]), (2, None, 5.0))

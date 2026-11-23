@@ -9,7 +9,7 @@ import os
 import unittest
 
 from sily import app, config, journal
-from tools import box
+from tools import box, sntp
 
 DIR = "build/test_box"  # relative to the repository root, where the tests run
 BOOT = 7  # the fake board's boot number
@@ -405,7 +405,7 @@ class HostLine(unittest.TestCase):
         # The fourth reading: the shortest transfer, 2 ms.
         expected = {"b": BOOT, "t": T0 + 111 - 5000000, "k": "host", "utc": T0 + 113}
         expected.update({"rtc": T0 + 111 + 250, "n": 8, "spread": 10, "set": None})
-        expected["check"] = None
+        expected.update({"check": None, "ntp": None, "ntp_rtt": None})
         self.assertEqual(line, expected)
         decoded = json.loads(box.host_text(line))
         self.assertEqual(decoded, expected)
@@ -678,7 +678,8 @@ class ReadBack(unittest.TestCase):
         )
         self.assertEqual((host["rtc"], host["set"], host["check"]), (T0 + 111 + 250, -248, 0))
         self.assertEqual(len(self.lines), 1)
-        self.assertTrue(self.lines[0].endswith("check +0 ms: written"), self.lines)
+        self.assertTrue(self.lines[0].endswith("check +0 ms; no NTP answer: written"))
+        self.assertEqual((host["ntp"], host["ntp_rtt"]), (None, None))  # no sampler
         self.assertTrue("RTC minus host +248 ms; RTC set by -248 ms" in self.lines[0])
 
     def _refused(self, board, message):
@@ -724,3 +725,153 @@ class ReadBack(unittest.TestCase):
         board = Board(250, DELAYS, failing={3: 2})
         self.assertEqual(self.read(board), 2)
         self.assertEqual(board.records()[-1]["k"], "host")
+
+
+class Ntp(unittest.TestCase):
+    """The host's clock minus NTP in the host line: a measurement started
+    with the command, taken when the line is written, waited for at most
+    `box.NTP_WAIT_S`."""
+
+    def configure(self, board, ntp):
+        self.lines = []
+        return box.configure("mpremote", "/dev/x", "/tmp/c.json", board, self.lines.append, ntp)
+
+    def read(self, board, ntp):
+        self.lines = []
+        return box.read_journal("mpremote", "/dev/x", "build/out", board, self.lines.append, ntp)
+
+    def test_configure_line_carries_the_sample(self):
+        board = Board(250, DELAYS)
+        started = []
+
+        def ntp():
+            started.append(len(board.commands))
+            return sntp.Background(lambda: (-126400000, 37300000), start=lambda f: f())
+
+        self.assertEqual(self.configure(board, ntp), 0)
+        self.assertEqual(started, [0])  # before the first mpremote call
+        host = board.records()[-1]
+        self.assertEqual((host["k"], host["ntp"], host["ntp_rtt"]), ("host", -126, 37))
+        self.assertEqual((host["set"], host["check"]), (-248, 0))
+        self.assertTrue(
+            self.lines[1].endswith(
+                "check +0 ms; laptop minus NTP -126 ms (round trip 37 ms): written"
+            ),
+            self.lines,
+        )
+
+    def test_journal_line_carries_the_sample(self):
+        board = Board(250, DELAYS)
+        started = []
+
+        def ntp():
+            started.append(len(board.commands))
+            return sntp.Background(lambda: (3499999, 21500000), start=lambda f: f())
+
+        self.assertEqual(self.read(board, ntp), 0)
+        self.assertEqual(started, [0])
+        self.assertEqual(_kinds(board), ["anchor", "set + read", "append", "fs cp + reset"])
+        host = board.records()[-1]
+        self.assertEqual((host["ntp"], host["ntp_rtt"]), (3, 22))
+        self.assertTrue("; laptop minus NTP +3 ms (round trip 22 ms): written" in self.lines[0])
+
+    def test_no_answer_nulls(self):
+        board = Board(250, DELAYS)
+        ntp = lambda: sntp.Background(lambda: None, start=lambda f: f())  # noqa: E731
+        self.assertEqual(self.read(board, ntp), 0)
+        host = board.records()[-1]
+        self.assertEqual((host["k"], host["ntp"], host["ntp_rtt"]), ("host", None, None))
+        self.assertTrue(self.lines[0].endswith("; no NTP answer: written"), self.lines)
+        # A failing measurement: the same, no exception out of the command.
+        board = Board(250, DELAYS)
+        ntp = lambda: sntp.Background(lambda: 1 / 0, start=lambda f: f())  # noqa: E731
+        self.assertEqual(self.configure(board, ntp), 0)
+        self.assertEqual(board.records()[-1]["ntp"], None)
+
+    def _late(self, ends_at, command):
+        """Run command with a measurement ending at ends_at s of a fake clock
+        that only the wait moves; return (host line, time waited)."""
+        board = Board(250, DELAYS)
+        held = []
+        now = [0.0]
+
+        def sleep(s):
+            now[0] += s
+            if held and now[0] >= ends_at:
+                held.pop()()
+
+        def ntp():
+            return sntp.Background(lambda: (5000000, 30000000), held.append, lambda: now[0], sleep)
+
+        self.assertEqual(command(board, ntp), 0)
+        return board.records()[-1], now[0]
+
+    def test_late_answer_waited_for_at_most_the_bound(self):
+        for command in (self.configure, self.read):
+            host, waited = self._late(1.0, command)  # within the wait: kept
+            self.assertEqual((host["ntp"], host["ntp_rtt"]), (5, 30))
+            self.assertTrue(1.0 <= waited < 1.02, waited)
+            host, waited = self._late(box.NTP_WAIT_S + 0.5, command)  # too late
+            self.assertEqual((host["k"], host["ntp"], host["ntp_rtt"]), ("host", None, None))
+            self.assertTrue(box.NTP_WAIT_S - 0.01 < waited <= box.NTP_WAIT_S + 1e-9, waited)
+
+    def test_no_wait_without_a_line(self):
+        # Safe mode: no host line, the measurement never waited for.
+        def clock():
+            raise AssertionError("waited for the measurement")
+
+        def ntp():
+            return sntp.Background(lambda: (1, 1), lambda f: None, clock, clock)
+
+        self.assertEqual(self.read(Board(250, DELAYS, running=False), ntp), 0)
+        self.assertEqual(self.configure(Board(250, [5, 3, 8, 4], running=False), ntp), 0)
+
+    def test_ntp_off_no_query(self):
+        asked = []
+
+        def measure(servers):
+            asked.append(servers)
+            return (1000000, 2000000)
+
+        self.assertIsNone(box.ntp_sampler("off", measure, lambda f: f()))
+        board = Board(250, DELAYS)
+        self.assertEqual(self.read(board, box.ntp_sampler("off", measure, lambda f: f())), 0)
+        self.assertEqual(
+            (board.records()[-1]["ntp"], board.records()[-1]["ntp_rtt"]), (None, None)
+        )
+        self.assertEqual(asked, [])
+        # The servers given, else the default ones.
+        for option, servers in (
+            ("a.example, b.example,", ["a.example", "b.example"]),
+            (None, list(sntp.SERVERS)),
+            ("", list(sntp.SERVERS)),
+        ):
+            run = box.ntp_sampler(option, measure, lambda f: f())()
+            self.assertEqual(run.result(0), (1000000, 2000000))
+            self.assertEqual(asked.pop(), servers)
+
+    def test_fields_rounded_to_the_ms(self):
+        for sample, fields in (
+            ((-126500000, 37500000), (-126, 38)),
+            ((-126500001, 37499999), (-127, 37)),
+            ((499999, 0), (0, 0)),
+        ):
+            run = sntp.Background(lambda s=sample: s, start=lambda f: f())
+            self.assertEqual(box.ntp_fields(run), fields)
+        self.assertEqual(box.ntp_fields(None), (None, None))
+
+    def test_report(self):
+        line = {"b": 7, "t": 95000, "k": "host", "utc": T0, "rtc": T0 + 250, "n": 8}
+        line.update({"spread": 9, "set": -248, "check": 1, "ntp": -126, "ntp_rtt": 37})
+        self.assertEqual(
+            box.host_report(line, True),
+            "host line: boot 7, t=95000 at 2025-11-18 10:00:00.000 UTC (lowest host minus t"
+            " of 8 readings, spread 9 ms), RTC minus host +250 ms; RTC set by -248 ms, check"
+            " +1 ms; laptop minus NTP -126 ms (round trip 37 ms): written",
+        )
+        line.update({"ntp": None, "ntp_rtt": None})
+        self.assertTrue(
+            box.host_report(line, False).endswith(
+                "check +1 ms; no NTP answer: NOT written (the board's line above says why)"
+            )
+        )

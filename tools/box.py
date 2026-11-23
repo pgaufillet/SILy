@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Configuration of the boxes from the host (CPython 3, mpremote).
 
-    tools/box.py config NETWORK BOX --port PORT [--mpremote PATH]
-    tools/box.py journal OUT --port PORT [--mpremote PATH]
+    tools/box.py config NETWORK BOX --port PORT [--mpremote PATH] [--ntp SERVERS]
+    tools/box.py journal OUT --port PORT [--mpremote PATH] [--ntp SERVERS]
     tools/box.py check [--network NETWORK] BOX...
 
 Two kinds of JSON files, kept outside the repository (they hold the
@@ -62,7 +62,27 @@ journal's own format (``sily.journal``)::
     {"b": boot, "t": t, "k": "host", "utc": host ms at t, "rtc": RTC ms
      at t, "n": readings kept, "spread": their host minus t, max - min
      (ms), "set": ms added to the RTC after the readings (null: not set),
-     "check": lowest host minus RTC after the set (null: none)}
+     "check": lowest host minus RTC after the set (null: none), "ntp":
+     the host's clock minus NTP (ms; null: no answer), "ntp_rtt": the
+     round trip of that sample (ms; null likewise)}
+
+The host's clock against NTP (``ntp``, ``ntp_rtt``; ``tools/sntp.py``):
+the laptop is the single time reference of an outing, often offline; its
+own error against UTC is known only when it is online. The command
+starts a measurement in a daemon thread at its start (`ntp_sampler`:
+``--ntp SERVERS``, comma-separated, the pool's by default, ``off`` for
+none; ``sntp.measure``: the lowest-delay sample of a few SNTP queries to
+each server, about a second online) while mpremote runs, and takes its
+result once the line's other fields are known (after the RTC's set),
+waiting at most `NTP_WAIT_S` more: offline (no name resolved, no route,
+no reply), both fields null, the command at most `NTP_WAIT_S` slower,
+and never failing for it. The sample lies between the command's start
+and that wait's end; the anchor, within the command's first mpremote
+call: their gap is at most the time of the first two mpremote calls plus
+`NTP_WAIT_S`, seconds (typically the sample is taken before the
+readings, within 2 s of them). The host's clock moves by at most about
+7 ms a minute while its time service corrects it (0.12 ms per second of
+gap): a gap of 5 to 10 s costs about a millisecond at most.
 
 No line (the refusal printed, the rest of the command goes on): fewer
 than `MIN_READINGS` readings with ``t`` (the application not running:
@@ -97,8 +117,11 @@ def _parent(path):
     return head[0] if len(head) == 2 and head[0] else "."
 
 
-sys.path.insert(0, _parent(_parent(__file__)) + "/src")
+_ROOT = _parent(_parent(__file__))
+sys.path.insert(0, _ROOT + "/src")
+sys.path.insert(0, _ROOT)
 from sily import config, journal, utc  # noqa: E402
+from tools import sntp  # noqa: E402
 
 # The template's password: a network file must replace it.
 EXAMPLE_PASSWORD = "replace with the network passphrase"
@@ -120,8 +143,8 @@ def _stand_in_derive(password, name, iterations):
 
 
 USAGE = (
-    "usage: box.py config NETWORK BOX --port PORT [--mpremote PATH]\n"
-    "       box.py journal OUT --port PORT [--mpremote PATH]\n"
+    "usage: box.py config NETWORK BOX --port PORT [--mpremote PATH] [--ntp SERVERS]\n"
+    "       box.py journal OUT --port PORT [--mpremote PATH] [--ntp SERVERS]\n"
     "       box.py check [--network NETWORK] BOX..."
 )
 
@@ -259,6 +282,9 @@ HOST_MARK = b'"k":"host"'  # in a host line as `host_text` writes it
 PREVIOUS = "HOST previous "  # prefix of the board's line with the boot's last host line
 WRITTEN = "HOST written"  # the board's line once the host line is appended
 SET_CODE = "from sily import hw; hw.set_utc(hw.utc_ms() + (%d))"
+# The longest wait for the NTP sample once the host line needs it (s).
+NTP_WAIT_S = 2
+NTP_OFF = "off"  # the ``--ntp`` value of no measurement
 
 
 def read_code(n=READINGS, gap_ms=READING_GAP_MS):
@@ -473,10 +499,10 @@ def _rate_refusal(before, line):
 def host_line(pairs, before=None):
     """Return (line, segment, refusal) of the anchor readings [(host ms,
     `reading`)] and the boot's previous ``host`` line before (decoded, or
-    None): line the ``host`` line's fields (``set`` and ``check`` None) of
-    the reading with the lowest host minus ``t``, segment its journal
-    segment, refusal None; or None, None and why no line (module
-    documentation)."""
+    None): line the ``host`` line's fields (``set``, ``check``, ``ntp``,
+    ``ntp_rtt`` None) of the reading with the lowest host minus ``t``,
+    segment its journal segment, refusal None; or None, None and why no
+    line (module documentation)."""
     timed = [(host, r) for host, r in pairs if r[3] is not None]
     if timed:
         first = timed[0][1]
@@ -495,6 +521,7 @@ def host_line(pairs, before=None):
     host, r = timed[lags.index(min(lags))]
     line = {"b": r[1], "t": r[3], "k": HOST, "utc": host, "rtc": r[0], "n": len(timed)}
     line.update({"spread": max(lags) - min(lags), "set": None, "check": None})
+    line.update({"ntp": None, "ntp_rtt": None})
     if before is not None and before.get("b") == line["b"]:
         refusal = _rate_refusal(before, line)
         if refusal is not None:
@@ -511,11 +538,17 @@ def _signed(ms):
     return "none" if ms is None else "%+d ms" % ms
 
 
+def _ntp_text(line):
+    if line.get("ntp") is None:
+        return "no NTP answer"
+    return "laptop minus NTP %+d ms (round trip %d ms)" % (line["ntp"], line["ntp_rtt"])
+
+
 def host_report(line, written):
     """Return the terminal line of host line line, written or not."""
     return (
         "host line: boot %d, t=%d at %s UTC (lowest host minus t of %d readings, spread"
-        " %d ms), RTC minus host %+d ms; RTC set by %s, check %s: %s"
+        " %d ms), RTC minus host %+d ms; RTC set by %s, check %s; %s: %s"
         % (
             line["b"],
             line["t"],
@@ -525,9 +558,38 @@ def host_report(line, written):
             line["rtc"] - line["utc"],
             _signed(line["set"]),
             _signed(line["check"]),
+            _ntp_text(line),
             "written" if written else "NOT written (the board's line above says why)",
         )
     )
+
+
+def ntp_sampler(option=None, measure=None, start=None):
+    """Return the NTP sampler of the ``--ntp`` option (comma-separated
+    servers; None or empty: ``sntp.SERVERS``; `NTP_OFF`: None, no
+    measurement): a function starting a measurement (measure(servers):
+    ``sntp.measure``) in a daemon thread (start: as ``sntp.Background``)
+    and returning it (``sntp.Background``)."""
+    if option == NTP_OFF:
+        return None
+    servers = [s.strip() for s in (option or "").split(",") if s.strip()]
+    servers = servers or list(sntp.SERVERS)
+    measure = measure or sntp.measure
+    return lambda: sntp.Background(lambda: measure(servers), start)
+
+
+def _ms(ns):
+    return (ns + 500000) // 1000000
+
+
+def ntp_fields(pending, wait_s=NTP_WAIT_S):
+    """Return (``ntp``, ``ntp_rtt``) of a host line from the measurement
+    pending (``sntp.Background``, None: none), waiting at most wait_s s for
+    it: ms, rounded, or None, None without an answer by then."""
+    got = None if pending is None else pending.result(wait_s)
+    if got is None:
+        return None, None
+    return _ms(got[0]), _ms(got[1])
 
 
 def run_stamped(cmd, echo=print):
@@ -554,12 +616,13 @@ def run_stamped(cmd, echo=print):
     return proc.wait(), pairs, others
 
 
-def configure(mpremote, port, local, run=run_stamped, echo=print):
+def configure(mpremote, port, local, run=run_stamped, echo=print, ntp=None):
     """Write local as the board's /config.json, clear its start guard, take
     the laptop's anchor, set its RTC to the host's UTC, write the ``host``
     line and reset the board (module documentation); return the exit
     status. run(cmd) -> (status, [(host ms, `reading`)], other lines):
-    `run_stamped`."""
+    `run_stamped`; ntp: the NTP sampler (`ntp_sampler`), None: none."""
+    pending = None if ntp is None else ntp()
     status, before, lines = run(push_commands(mpremote, port, local))
     if status:
         return status
@@ -589,6 +652,7 @@ def configure(mpremote, port, local, run=run_stamped, echo=print):
     else:
         line["set"] = delta
         line["check"] = check
+        line["ntp"], line["ntp_rtt"] = ntp_fields(pending)
         append = append_code(line["b"], segment, host_text(line))
     status, _, lines = run(reset_commands(mpremote, port, append))
     if line is not None:
@@ -601,12 +665,13 @@ def configure(mpremote, port, local, run=run_stamped, echo=print):
     return 0
 
 
-def read_journal(mpremote, port, out, run=run_stamped, echo=print):
+def read_journal(mpremote, port, out, run=run_stamped, echo=print, ntp=None):
     """Take the end anchor of the stopped application; when its ``host``
     line passes its checks, set the RTC to the host's UTC and append the
     line; then copy the journal into out/journal and reset the board,
     whatever happened before (module documentation). Return the copy's
-    exit status. run: as `configure`."""
+    exit status. run, ntp: as `configure`."""
+    pending = None if ntp is None else ntp()
     status, pairs, lines = run(anchor_commands(mpremote, port))
     line = None
     if status:
@@ -623,6 +688,7 @@ def read_journal(mpremote, port, out, run=run_stamped, echo=print):
         else:
             line["set"] = delta
             line["check"] = lowest(rtc_pairs(after))
+            line["ntp"], line["ntp_rtt"] = ntp_fields(pending)
             append = append_code(line["b"], segment, host_text(line))
             status, _, lines = run(append_commands(mpremote, port, append))
             echo(host_report(line, not status and WRITTEN in lines))
@@ -635,7 +701,7 @@ def read_journal(mpremote, port, out, run=run_stamped, echo=print):
     return status
 
 
-def _config(network_path, box_path, port, mpremote):
+def _config(network_path, box_path, port, mpremote, ntp=None):
     import os
     import tempfile
 
@@ -666,16 +732,16 @@ def _config(network_path, box_path, port, mpremote):
         with open(local, "w") as f:
             json.dump(cfg, f, indent=1)
             f.write("\n")
-        return configure(mpremote, port, local)
+        return configure(mpremote, port, local, ntp=ntp_sampler(ntp))
 
 
-def _journal(out, port, mpremote):
+def _journal(out, port, mpremote, ntp=None):
     import os
 
     if not os.path.isdir(out):
         print("%s: not a directory" % out)
         return 2
-    return read_journal(mpremote, port, out)
+    return read_journal(mpremote, port, out, ntp=ntp_sampler(ntp))
 
 
 def _check(network_path, box_paths):
@@ -708,18 +774,20 @@ def main(argv):
     c.add_argument("box")
     c.add_argument("--port", required=True)
     c.add_argument("--mpremote", default="mpremote")
+    c.add_argument("--ntp")
     r = commands.add_parser("journal")
     r.add_argument("out")
     r.add_argument("--port", required=True)
     r.add_argument("--mpremote", default="mpremote")
+    r.add_argument("--ntp")
     k = commands.add_parser("check")
     k.add_argument("--network")
     k.add_argument("boxes", nargs="+")
     args = parser.parse_args(argv[1:])
     if args.command == "config":
-        return _config(args.network, args.box, args.port, args.mpremote)
+        return _config(args.network, args.box, args.port, args.mpremote, args.ntp)
     if args.command == "journal":
-        return _journal(args.out, args.port, args.mpremote)
+        return _journal(args.out, args.port, args.mpremote, args.ntp)
     return _check(args.network, args.boxes)
 
 
