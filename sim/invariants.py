@@ -40,7 +40,10 @@ of a presence frame, §8), silence limit S = 2.5 T (§9). Checks:
   detaches of relays and of leaves; the passive acknowledgements, those
   that came after the sender's relay timeout, and the duplicates a slow
   forward causes. `Delivery` also splits the class 1 failures by the
-  state of their origin.
+  state of their origin;
+- `Errors` and `RootChildren` (metrics, never a violation): the error
+  messages transmitted, sent direct and dropped; the longest time a root
+  child was without route after a given time (the end of an overload).
 
 Graph notions: a link is **usable** when it is up both ways, delivers at
 least `USABLE` of the frames both ways without collisions (ETX ≤ 2, well
@@ -1529,6 +1532,118 @@ def _classed(msg):
     return msg.cls
 
 
+class Errors(Check):
+    """Error traffic (port 4, §12): counted, never a violation.
+
+    Summed over the boards, the root included, from their link counters
+    since boot (`mesh.link.Counters`; a board switched off is read at its
+    switch-off): the error messages transmitted, every attempt counted
+    (``transmissions``, ``tx_messages`` of port 4), the errors sent to
+    their origin link-local (``direct``, ``errors_direct``) and those
+    dropped (``dropped``, ``errors_dropped``). Transmissions per direct
+    error: the attempts each one took, the retries of errors whose
+    acknowledgements were lost.
+    """
+
+    name = "errors"
+
+    def bind(self, checker):
+        super().bind(checker)
+        self.transmissions = 0
+        self.direct = 0
+        self.dropped = 0
+        self._off = [0, 0, 0]  # the same, of the boards switched off
+
+    def _add(self, totals, engine):
+        c = engine.counters
+        totals[0] += c.tx_messages[ERROR]
+        totals[1] += c.errors_direct
+        totals[2] += c.errors_dropped
+
+    def switched_off(self, board, now):
+        if board.engine is not None:
+            self._add(self._off, board.engine)
+
+    def finish(self, now):
+        totals = list(self._off)
+        for b in self.checker.alive():
+            self._add(totals, b.engine)
+        self.transmissions, self.direct, self.dropped = totals
+
+    def stats(self):
+        return "transmissions %d, sent direct %d, dropped %d" % (
+            self.transmissions,
+            self.direct,
+            self.dropped,
+        )
+
+
+class RootChildren(Check):
+    """Root children without route after a time: measured, never a violation.
+
+    A root child: a board switched on with a usable link to the root
+    (`Checker.hops` 1; on the star topologies, the relays). From after_ms
+    on, at each sample, a root child not routed (`Checker.chain`) is
+    without route from that sample to the first one where it is routed
+    again or no longer a root child, its switch-off or the end of the
+    run. ``longest_ms``: the longest such time (0 if none), None when no
+    root child was sampled from after_ms on; ``node``: its board. The
+    suite (`tests/large.py`) measures it from the end of the overload: a
+    relay kept off its route afterwards (by its own error traffic, for
+    instance) delays the whole subtree behind it.
+    """
+
+    name = "outage"
+
+    def __init__(self, after_ms):
+        self.after_ms = after_ms
+        self.longest_ms = None
+        self.node = None
+        self._since = {}  # name -> first sample without route
+
+    def sample(self, now):
+        if now < self.after_ms:
+            return
+        c = self.checker
+        hops = c.hops()
+        for b in c.nodes():
+            name = b.name
+            if hops.get(name) != 1:
+                self._close(name, now)
+                continue
+            if self.longest_ms is None:
+                self.longest_ms = 0
+            if c.chain(b) is None:
+                if name not in self._since:
+                    self._since[name] = now
+            else:
+                self._close(name, now)
+
+    def _close(self, name, now):
+        start = self._since.pop(name, None)
+        if start is not None and now - start > self.longest_ms:
+            self.longest_ms = now - start
+            self.node = name
+
+    def switched_off(self, board, now):
+        self._close(board.name, now)
+
+    def finish(self, now):
+        for name in list(self._since):
+            self._close(name, now)
+
+    def stats(self):
+        if self.longest_ms is None:
+            return "no root child from %.1f s" % (self.after_ms / 1000)
+        if not self.longest_ms:
+            return "root children routed from %.1f s" % (self.after_ms / 1000)
+        return "root children from %.1f s: longest without route %.1f s (%s)" % (
+            self.after_ms / 1000,
+            self.longest_ms / 1000,
+            _name(self.node),
+        )
+
+
 ACCEPTED = ("MP10",)  # liveness checks whose misses an overload case accepts in its window
 # Outcomes of `Delivery`: failed with an error.
 FAILED = ("failed", "at_root", "at_relay", "partition")
@@ -1566,7 +1681,8 @@ def overload(violations, start_ms, end_ms, outcomes=()):
 def standard(port, drain_ms):
     """Return the checks of the large-network suite: MP11, MP10, MP5, MP9, MP13, metrics.
 
-    The metrics (`Floats`, `Detaches`, `Acknowledgements`) never fail a run.
+    The metrics (`Floats`, `Detaches`, `Acknowledgements`, `Errors`) never
+    fail a run.
     """
     return [
         Loops(),
@@ -1578,6 +1694,7 @@ def standard(port, drain_ms):
         Floats(),
         Detaches(),
         Acknowledgements(),
+        Errors(),
     ]
 
 

@@ -78,9 +78,14 @@ check, the strict verdict (no violation at all, overload runs too),
 delivery counts, failures split by their origin's state, false floats,
 relay and leaf detaches, passive and late acknowledgements, duplicates
 before the copy went on air, class 1 upward attempts to a hop other than
-the next hop and their messages, recovery details (among them the boards
-without a route at its deadline, failing or in repair, and those with
-messages still queued at the end), wall time, and the ``SWEEP_VARIANT``
+the next hop and their messages, the error traffic (`sim.invariants.Errors`:
+error messages transmitted, every attempt counted, errors sent direct,
+errors dropped), the longest time a root child (a board with a usable
+link to the root: on the star topologies, the relays) was without route
+after the overload ended (``after_ms``, at every load; null without root
+child then, `sim.invariants.RootChildren`), recovery details (among them
+the boards without a route at its deadline, failing or in repair, and
+those with messages still queued at the end), wall time, and the ``SWEEP_VARIANT``
 and ``SWEEP_REV`` of the environment), the report NAME.txt only when the
 run fails, and prints the result line.
 ``aggregate DIR...`` groups the records by variant, load, scenario,
@@ -92,7 +97,8 @@ queued at the end, an attempt to a hop other than the next hop; then
 each check violated), the runs k of n, the rate and its 95 % Wilson
 interval (`wilson`); for the per-run counts (`TOTALS`: acknowledgements,
 class 1 outcomes and failures by origin, false floats, detaches,
-attempts to a stale hop) their totals and means per run; then the
+attempts to a stale hop, error traffic, the root children's longest
+time without route) their totals and means per run; then the
 failing runs (``--csv``: one row per group and indicator). A record
 written before a field existed counts as not applicable for the
 indicators and totals of that field. `tools/campaign.py` compares
@@ -230,6 +236,7 @@ class Run:
         self.root = net.boards[self.topology.names[0]]
         self.root.listen(APP)
         checks = invariants.standard(APP, self.drain_ms)
+        checks.append(invariants.RootChildren(self.after_ms))
         if self.overload:
             self.recovery = invariants.Recovery(self.after_ms)
             checks.append(self.recovery)
@@ -603,6 +610,8 @@ def result(r):
     floats = _check(r, invariants.Floats)
     detaches = _check(r, invariants.Detaches)
     acks = _check(r, invariants.Acknowledgements)
+    errors = _check(r, invariants.Errors)
+    outage = _check(r, invariants.RootChildren).longest_ms
     if r.failing:
         status = "FAIL"
     elif r.overload:
@@ -660,6 +669,12 @@ def result(r):
             "stale_hop": acks.stale_hop,
             "stale_hop_messages": len(acks.stale_messages),
         },
+        "errors": {
+            "transmissions": errors.transmissions,
+            "direct": errors.direct,
+            "dropped": errors.dropped,
+        },
+        "root_child_unrouted_s": None if outage is None else outage / 1000,
         "recovery": recovery,
         "accepted": accepted,
         "wall_s": r.wall_ms / 1000,
@@ -764,6 +779,10 @@ TOTALS = (
     ("mp10_accepted", lambda r: (r["accepted"] or {}).get("mp10", 0)),
     ("stale_hop_attempts", lambda r: _field(r, "acks", "stale_hop")),
     ("stale_hop_messages", lambda r: _field(r, "acks", "stale_hop_messages")),
+    ("error_transmissions", lambda r: _field(r, "errors", "transmissions")),
+    ("errors_direct", lambda r: _field(r, "errors", "direct")),
+    ("errors_dropped", lambda r: _field(r, "errors", "dropped")),
+    ("root_child_unrouted_s", lambda r: r.get("root_child_unrouted_s")),
 )
 
 

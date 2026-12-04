@@ -10,10 +10,11 @@ root's queue alone and MP10 outside overload listed apart, failing,
 missing and crashed seeds shifts, the exit codes. ``compare``: runs
 paired by seed, the common cells only, a field one side lacks not
 tested, labels of one tree, seeds classes, and ``--exact`` on identical
-and on differing records and lines. ``plan`` on small plan files and time
-tables: the job order, duplicates across groups, seeds chunks, unknown
-costs, the list schedule, input problems, the seeds shifts of ``plan
---expect``; ``times`` merging records into a table; ``bounds --expect``.
+and on differing records and lines, a field on one side only not
+compared. ``plan`` on small plan files and time tables: the job order,
+duplicates across groups, seeds chunks, unknown costs, the list
+schedule, input problems, the seeds shifts of ``plan --expect``;
+``times`` merging records into a table; ``bounds --expect``.
 """
 
 import json
@@ -491,6 +492,27 @@ class CompareTest(TmpTest):
         remove(TMP + "/new")
         write("new", [make_record(seed=7)])
         self.assertEqual(self.compare(exact=True), 2)  # nothing in common
+
+    def test_exact_field_on_one_side(self):
+        # Fields older records lack: not compared, listed; the others still are.
+        records = [make_record(seed=s) for s in range(1, 4)]
+        write("base", records)
+        errors = {"transmissions": 0, "direct": 0, "dropped": 0}
+        newer = [dict(r, errors=errors, root_child_unrouted_s=None) for r in records]
+        write("new", newer)
+        self.assertEqual(self.compare(exact=True), 0)
+        self.assertIn(
+            "exact: 3 common runs, 3 identical, 0 differ; 0 runs only in BASE, 0 only in NEW",
+            self.printed,
+        )
+        self.assertIn(
+            "exact: not compared, on one side only: errors root_child_unrouted_s", self.printed
+        )
+        newer[0]["delivery"] = dict(newer[0]["delivery"], delivered=99)
+        write("new", newer)
+        self.assertEqual(self.compare(exact=True), 1)
+        self.assertIn("   delivery.delivered 100 -> 99", self.printed)
+        self.assertEqual([x for x in self.printed if "absent" in x], [])
 
 
 def write_text(name, text):

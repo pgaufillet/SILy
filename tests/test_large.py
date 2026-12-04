@@ -4,7 +4,8 @@ The 95 % Wilson interval on known values; the sweep plan's seed ranges,
 filters and order; the aggregation of synthetic records into per-run
 indicators and per-run counts, those of a field a record lacks (an
 older record) not counted; a run's record names the boards still holding
-messages at the end and counts the attempts to a stale hop; a record
+messages at the end, counts the attempts to a stale hop and the error
+traffic, and gives the root children's longest time without route; a record
 already written is skipped (a sweep resumes); the load names round trip
 through a run's name, and only the ``s15`` load makes the star an
 overload case; an overload run goes on past its end while messages are
@@ -221,6 +222,25 @@ class AggregateTest(unittest.TestCase):
         self.assertEqual(totals["stale_hop_messages"], (2, 2))
         self.assertEqual(totals["late_acks"], (2, 3))
 
+    def test_error_fields_absent_not_counted(self):
+        # Records written before the error traffic and the root children's
+        # time without route; null: no root child sampled after the overload.
+        old = make_record(load="s15")
+        errors = {"transmissions": 30, "direct": 10, "dropped": 2}
+        flood = make_record(load="s15", seed=2, errors=errors, root_child_unrouted_s=232.0)
+        quiet = make_record(
+            load="s15",
+            seed=3,
+            errors={"transmissions": 0, "direct": 0, "dropped": 0},
+            root_child_unrouted_s=None,
+        )
+        g = large.aggregate([old, flood, quiet])[0]
+        totals = dict((name, (t, n)) for name, t, n in g["totals"])
+        self.assertEqual(totals["error_transmissions"], (30, 2))
+        self.assertEqual(totals["errors_direct"], (10, 2))
+        self.assertEqual(totals["errors_dropped"], (2, 2))
+        self.assertEqual(totals["root_child_unrouted_s"], (232.0, 1))
+
 
 class Stop(Exception):
     pass
@@ -232,27 +252,40 @@ class Stub:
             setattr(self, name, value)
 
 
+def stub_run(*args):
+    """Return the large.Run of args, judged, its checks stubbed with empty counts."""
+    r = large.Run(*args)
+    r.recovery = invariants.Recovery(r.after_ms)
+    floats = invariants.Floats()
+    floats.count, floats.by_g, floats.ungrounded_ms = 0, 0, 0
+    detaches = invariants.Detaches()
+    detaches.relay, detaches.relay_false, detaches.leaf = 0, 0, 0
+    acks = invariants.Acknowledgements()
+    acks.passive, acks.late, acks.duplicates, acks.spurious = 1, 0, 0, 0
+    acks.stale_hop = 0
+    acks.stale_messages = set()
+    errors = invariants.Errors()
+    errors.transmissions, errors.direct, errors.dropped = 0, 0, 0
+    children = invariants.RootChildren(r.after_ms)
+    r.checker = Stub(checks=[floats, detaches, acks, errors, children, r.recovery])
+    r.delivery = Stub(counts={"submitted": 2}, failures={"connected": 0})
+    r.violations = r.failing = r.accepted = []
+    r.refused = r.failed = 0
+    r.wall_ms = 1000
+    return r
+
+
 class ResultTest(unittest.TestCase):
-    """result: the boards still holding messages at the end, the attempts to a stale hop."""
+    """result: the boards still holding messages at the end, the attempts to a stale hop,
+    the error traffic, the root children's longest time without route."""
 
     def test_recovery_nodes_and_stale_hop(self):
-        r = large.Run("lossy", "star", 4, 30, "s15")
-        r.recovery = invariants.Recovery(r.after_ms)
+        r = stub_run("lossy", "star", 4, 30, "s15")
         r.recovery.nodes = [0x0102, ROOT]  # in the order of the boards
         r.recovery.copies = 3
-        floats = invariants.Floats()
-        floats.count, floats.by_g, floats.ungrounded_ms = 0, 0, 0
-        detaches = invariants.Detaches()
-        detaches.relay, detaches.relay_false, detaches.leaf = 0, 0, 0
-        acks = invariants.Acknowledgements()
-        acks.passive, acks.late, acks.duplicates, acks.spurious = 1, 0, 0, 0
+        acks = r.checker.checks[2]
         acks.stale_hop = 4
         acks.stale_messages = set([(1, ROOT, 20, 5), (2, ROOT, 20, 7)])
-        r.checker = Stub(checks=[floats, detaches, acks, r.recovery])
-        r.delivery = Stub(counts={"submitted": 2}, failures={"connected": 0})
-        r.violations = r.failing = r.accepted = []
-        r.refused = r.failed = 0
-        r.wall_ms = 1000
         record = large.result(r)
         self.assertEqual(record["recovery"]["nodes"], ["0000", "0102"])
         self.assertEqual(record["recovery"]["queued"], 3)
@@ -263,6 +296,19 @@ class ResultTest(unittest.TestCase):
         self.assertEqual(large._root_queue_only(large.result(r)), True)
         r.recovery.nodes = []
         self.assertEqual(large._root_queue_only(large.result(r)), False)
+
+    def test_errors_and_root_children(self):
+        r = stub_run("lossy", "star", 39, 64, "s15")
+        errors, children = r.checker.checks[3:5]
+        self.assertEqual(children.after_ms, 210000)  # the end of the burst minute
+        record = large.result(r)
+        self.assertEqual(record["errors"], {"transmissions": 0, "direct": 0, "dropped": 0})
+        self.assertIsNone(record["root_child_unrouted_s"])  # no root child sampled
+        errors.transmissions, errors.direct, errors.dropped = 426, 62, 48
+        children.longest_ms = 232000
+        record = large.result(r)
+        self.assertEqual(record["errors"], {"transmissions": 426, "direct": 62, "dropped": 48})
+        self.assertEqual(record["root_child_unrouted_s"], 232.0)
 
 
 class RecordTest(unittest.TestCase):

@@ -17,7 +17,11 @@ attempt of a message queued before a parent switch an attempt to a hop
 other than the next hop (`Acknowledgements`); a failure reported to its
 sender is split by the origin's state (`Delivery.failures`). A relay's
 error dropped is counted apart when its origin was unheard over the
-holding or never answered, a silent loss when the relay heard it.
+holding or never answered, a silent loss when the relay heard it. The
+error traffic (`Errors`): the error messages transmitted, sent direct and
+dropped, a board switched off still counted; the longest time a root
+child was without route after a time (`RootChildren`), counted from that
+time, closed at its switch-off, the other boards not counted.
 """
 
 import unittest
@@ -26,7 +30,9 @@ from mesh.dodag import DodagInfo
 from mesh.frame import ROOT
 from mesh.link import DELIVERED
 from mesh.neighbours import NeighbourTable
+from mesh.ports import ERROR
 from mesh.profile import EU_869
+from mesh.reliable import ATTEMPTS
 from mesh.routing import Routing
 from sim.invariants import (
     Acknowledgements,
@@ -35,10 +41,12 @@ from sim.invariants import (
     Delivery,
     Detaches,
     DutyCycle,
+    Errors,
     Floats,
     Loops,
     Recovery,
     Resources,
+    RootChildren,
     VersionWave,
     Violation,
     overload,
@@ -419,6 +427,53 @@ class RelayErrorTest(unittest.TestCase):
         self.assertEqual((relay, path, heard), (A, "held", True))
 
 
+class ErrorsTest(unittest.TestCase):
+    """Errors: the error messages transmitted, sent direct and dropped, summed over the boards."""
+
+    def run_net(self, cut=False, kill=False):
+        # Root - A - B: A holds B's message 2 periods, fails it and sends
+        # its error direct to B. cut: A's frames no longer reach B (5 s after
+        # the submission): the error is never acknowledged, retried, then
+        # dropped. kill: A switched off at the end, its counters gone.
+        net = build((ROOT, A, B), line(A, B))
+        net.boards[ROOT].listen(APP)
+        delivery = Delivery(APP, 20000)
+        check = Errors()
+        checker = Checker(net, [delivery, check])
+        checker.start()
+        net.run(FORMED)
+        no_route_for(net, A, APP)
+        delivery.submit(net.boards[B])
+        if cut:
+            net.at(FORMED + 5000, net.medium.cut, A, B)
+            net.at(FORMED + 5000, checker.links_changed)
+        net.run(FORMED + 60000)
+        tx = net.boards[A].engine.counters.tx_messages[ERROR]
+        if kill:
+            checker.switch_off(A)
+            self.assertIsNone(net.boards[A].engine)
+        checker.finish()
+        self.assertEqual(checker.violations, [])
+        return check, tx
+
+    def test_direct_error_acknowledged(self):
+        check, tx = self.run_net()
+        self.assertEqual((check.transmissions, check.direct, check.dropped), (1, 1, 0))
+        self.assertEqual(tx, 1)
+        self.assertEqual(check.stats(), "transmissions 1, sent direct 1, dropped 0")
+
+    def test_direct_error_unanswered(self):
+        # Every attempt counted: the first ones, then the fresh ones.
+        check, tx = self.run_net(cut=True)
+        self.assertEqual((check.direct, check.dropped), (1, 1))
+        self.assertEqual(check.transmissions, tx)
+        self.assertTrue(tx > ATTEMPTS, tx)
+
+    def test_board_switched_off_counted(self):
+        check, tx = self.run_net(kill=True)
+        self.assertEqual((check.transmissions, check.direct, check.dropped), (1, 1, 0))
+
+
 def net_failures(check, name):
     """Return the failures on the check's port reported to board name."""
     board = check.checker.net.boards[name]
@@ -733,6 +788,71 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual([v.nodes for v in found], [(B,)])
         self.assertIn("still queued at the end (ports %d)" % APP, found[0].detail)
         self.assertEqual((check.copies, check.nodes), (1, [B]))
+
+
+class RootChildrenTest(unittest.TestCase):
+    """RootChildren: the longest time a root child (A) was without route from after_ms on."""
+
+    END = FORMED + 30000
+
+    def run_line(self, after=FORMED, stranded=None, name=A, kill=None, detached=None):
+        # Root - A - B. stranded: name detaches for good at that time (ms);
+        # detached: A detaches then, and rejoins; kill: A switched off then.
+        net = build((ROOT, A, B), line(A, B))
+        check = RootChildren(after)
+        checker = Checker(net, [check])
+        checker.start()
+        if stranded is not None:
+            net.at(stranded, strand, net, name)
+        if detached is not None:
+            net.at(detached, detach, net, A)
+        if kill is not None:
+            net.at(kill, checker.switch_off, A)
+        net.run(self.END)
+        checker.finish()
+        self.assertEqual(checker.violations, [])
+        return check, net
+
+    def test_routed_throughout(self):
+        check, _ = self.run_line()
+        self.assertEqual((check.longest_ms, check.node), (0, None))
+        self.assertEqual(check.stats(), "root children routed from 40.0 s")
+
+    def test_stranded_root_child(self):
+        # From its first sample without route to the end of the run.
+        check, _ = self.run_line(stranded=FORMED + 10000)
+        self.assertTrue(19000 <= check.longest_ms <= 20000, check.longest_ms)
+        self.assertEqual(check.node, A)
+        self.assertIn(
+            "longest without route %.1f s (%04x)" % (check.longest_ms / 1000, A), check.stats()
+        )
+
+    def test_rejoined_root_child(self):
+        # Closed at its first sample routed again.
+        check, net = self.run_line(detached=FORMED + 5000)
+        self.assertIsNotNone(net.boards[A].routing.parents.preferred)
+        self.assertTrue(0 < check.longest_ms < self.END - FORMED - 5000, check.longest_ms)
+        self.assertEqual(check.node, A)
+
+    def test_other_boards_not_counted(self):
+        # B, two hops from the root, stranded: not a root child.
+        check, net = self.run_line(stranded=FORMED + 10000, name=B)
+        self.assertIsNone(net.boards[B].routing.parents.preferred)
+        self.assertEqual(check.longest_ms, 0)
+
+    def test_outage_counted_from_after(self):
+        # A without route since FORMED; counted from after_ms on.
+        check, _ = self.run_line(after=FORMED + 10000, stranded=FORMED)
+        self.assertEqual(check.longest_ms, self.END - FORMED - 10000)
+
+    def test_closed_at_switch_off(self):
+        check, _ = self.run_line(stranded=FORMED + 10000, kill=FORMED + 15000)
+        self.assertTrue(5000 <= check.longest_ms <= 6000, check.longest_ms)
+
+    def test_no_root_child_sampled(self):
+        check, _ = self.run_line(after=self.END + 1000)
+        self.assertIsNone(check.longest_ms)
+        self.assertEqual(check.stats(), "no root child from 71.0 s")
 
 
 def unground(net, name):

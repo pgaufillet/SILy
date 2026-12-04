@@ -122,7 +122,9 @@ input problem, a label absent from its side or nothing in common.
 
 ``compare --exact``, for a change meant to keep behaviour, on the same
 seeds: counts the common runs whose records are identical except
-``wall_s``, ``rev`` and ``variant``, and the common seeds lines identical
+``wall_s``, ``rev`` and ``variant`` and the fields present on one side
+only (a field older records lack: not applicable, listed once), and the
+common seeds lines identical
 except ``ms``, ``rev`` and ``variant``; lists the first `SHOWN` that
 differ with their differing fields, and counts the runs and lines on one
 side only. Exit status: 0 when every common one is identical, 1 when one
@@ -920,13 +922,19 @@ def _text(v):
 _ABSENT = object()
 
 
-def differences(a, b, prefix=""):
-    """Return the differing fields of the dicts a and b: "path base -> new", sorted."""
+def differences(a, b, prefix="", one_side=None):
+    """Return the differing fields of the dicts a and b: "path base -> new", sorted.
+
+    one_side: a set; when given, a field absent from a or b is not a
+    difference, its path is added to the set instead.
+    """
     out = []
     for k in sorted(set(a) | set(b)):
         x, y = a.get(k, _ABSENT), b.get(k, _ABSENT)
         if isinstance(x, dict) and isinstance(y, dict):
-            out.extend(differences(x, y, prefix + k + "."))
+            out.extend(differences(x, y, prefix + k + ".", one_side))
+        elif one_side is not None and (x is _ABSENT or y is _ABSENT):
+            one_side.add(prefix + k)
         elif x != y:
             out.append("%s%s %s -> %s" % (prefix, k, _text(x), _text(y)))
     return out
@@ -946,6 +954,7 @@ def _exact(a_runs, b_runs, a_lines, b_lines, out):
                     only[i] += 1
     keys.sort()
     differ = []
+    one_side = set()  # fields of a record on one side only: a field added since
     for cell, seed in keys:
         ra = _read(a_runs[cell][seed], problems)
         rb = _read(b_runs[cell][seed], problems)
@@ -953,12 +962,16 @@ def _exact(a_runs, b_runs, a_lines, b_lines, out):
             continue
         ra, rb = _stripped(ra, RECORD_SKIP), _stripped(rb, RECORD_SKIP)
         if ra != rb:
-            shown = len(differ) < SHOWN  # the fields of the first ones only
-            differ.append((cell, seed, differences(ra, rb), _run_name(ra)) if shown else None)
+            fields = differences(ra, rb, "", one_side)
+            if fields:
+                shown = len(differ) < SHOWN  # the fields of the first ones only
+                differ.append((cell, seed, fields, _run_name(ra)) if shown else None)
     out(
         "exact: %d common runs, %d identical, %d differ; %d runs only in BASE, %d only in NEW"
         % (len(keys), len(keys) - len(differ), len(differ), only[0], only[1])
     )
+    if one_side:
+        out("exact: not compared, on one side only: %s" % " ".join(sorted(one_side)))
     for cell, seed, fields, name in differ[:SHOWN]:
         out("DIFF %s seed %d: %s" % (_cell_text(cell), seed, large._command(name)))
         for f in fields[:FIELDS_SHOWN]:

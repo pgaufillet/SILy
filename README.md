@@ -321,7 +321,8 @@ Benjamini-Hochberg over all, the findings at q < 0.01. A change meant to
 keep behaviour (a refactoring) is judged instead by record identity on
 the same seeds, `COMPARE=--exact`: the simulator is deterministic, so
 every common record must be identical but for its wall time, revision
-and label. A variant against this campaign's own `current`:
+and label (a field present on one side only, added since the baseline,
+is listed, not compared). A variant against this campaign's own `current`:
 `tools/campaign.py compare build/campaign/out build/campaign/out --label
 current:LABEL`. Keep each campaign's archive: it is the next one's
 baseline.
