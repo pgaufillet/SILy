@@ -29,6 +29,7 @@ from sim.prng import XorShift32
 _KEY = bytes(range(16))
 
 N = 0x00A1  # leaf
+N2 = 0x00A2  # second leaf, hearing N (`DirectErrors`)
 R = 0x0010  # relay
 X = 0x0020  # relay between N and R (`FarOrigin`)
 E = "eve"
@@ -490,6 +491,57 @@ class Holding(unittest.TestCase):
         self.assertEqual(line.node.failures, [])
         self.assertEqual((n.counters.held, n.counters.retries), (1, 2))
         self.assertEqual(len(line.data_frames(N)), 4)  # 3 attempts, then once resumed
+
+
+class DirectErrors(unittest.TestCase):
+    """Direct errors to two origins that hear each other (§8 reply window, §12).
+
+    N — R — root and N2 — R, N — N2: R, without route and ungrounded since
+    t0, holds the messages of N and N2 with one deadline (2 periods from
+    t0), fails them in the same step and sends their errors direct, one
+    frame each. N acknowledges its error at once; R keeps a reply window
+    after its first frame, so that its second one, to N2, neither starts
+    while N's acknowledgement is on air (lost to R, half-duplex) nor
+    collides with it at N2.
+    """
+
+    def test_errors_acknowledged_at_once(self):
+        net = Network(31, _KEY)
+        root = net.add(ROOT, next_hop=lambda m: R)
+        relay = net.add(R, next_hop=lambda m: destination(m) if destination(m) != ROOT else None)
+        node = net.add(N, next_hop=lambda m: R)
+        other = net.add(N2, next_hop=lambda m: R)
+        for a, b in ((N, R), (N2, R), (N, N2), (R, ROOT)):
+            net.link_both(a, b)
+        eve = net.sniffer(E)
+        for name in (N, N2, R, ROOT):
+            net.medium.link(name, E)
+        r = relay.engine
+        t0 = 500
+        net.at(t0, r.reliable.grounding, False, t0, None)  # nothing queued yet
+        net.at(t0 + 1000, node.submit, 20, 1, ROOT, b"one")
+        net.at(t0 + 2000, other.submit, 20, 1, ROOT, b"two")
+        hold = r.reliable.hold_ms()
+        net.run(t0 + hold + 20000)
+        for board in (node, other):
+            self.assertEqual([(f[1], f[2], f[4]) for f in board.failures], [(ROOT, 20, NO_ROUTE)])
+            self.assertEqual(board.engine.counters.duplicates, 0)
+        c = r.counters
+        self.assertEqual((c.hold_expired, c.errors_direct), (2, 2))
+        self.assertEqual((c.retries, c.acks_explicit), (0, 2))
+        self.assertEqual(net.medium.stats(R).rx_half_duplex, 0)  # no acknowledgement lost at R
+        errors = []
+        for t, f in eve.frames:
+            h, msgs = _open(f)
+            if h.source == R and any(m.port == ports.ERROR for m in msgs):
+                errors.append((t - r.toa_ms(len(f)), t, h.dest))
+        self.assertEqual(sorted(e[2] for e in errors), [N, N2])
+        (start1, end1, _), (start2, _, _) = errors
+        self.assertTrue(t0 + hold <= start1 < t0 + hold + r.reliable.poll_ms + 1000, start1)
+        self.assertTrue(start2 >= end1 + r.reply_ms, start2 - end1)
+        self.assertEqual(root.received(), [])
+        for b in (node, other, relay, root):
+            self.assertEqual(len(b.engine.queue), 0)
 
 
 class RelayReboot(unittest.TestCase):

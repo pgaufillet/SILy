@@ -49,7 +49,14 @@ parent (``preferred``, routing; counted in ``reply_waits``), which then
 draws a backoff of [0, CW] slots, so that the nodes deferring together do
 not start together. Children of a relay that do not hear the root (hidden
 root) would otherwise send while the root answers, and the root's frames
-would collide at the relay. The root answers at once a relaying root
+would collide at the relay. A frame to one neighbour (not `BROADCAST`)
+carrying a link-local class 1/2 message (a direct error, `mesh.reliable`)
+is followed by the same window at its sender only: the addressee
+acknowledges it at once, and the sender's next frame would start with that
+acknowledgement, the acknowledgement lost to the sender (half-duplex), the
+frame lost at its own destination when that one hears the first
+addressee. The other frames to a parent other than the root keep no window
+(passive acknowledgement). The root answers at once a relaying root
 child (one that forwarded an upward message for another node within the
 silence limit, ``Neighbour.relayed``) for its presence probe and for its
 retransmissions (a class 1/2 message already in the duplicate cache): the
@@ -315,6 +322,15 @@ def _awaits_reply(messages):
     # node's own presence (the presence probe, §9).
     for m in messages:
         if m.cls or (m.mode == FIRST_HOP and m.port == PRESENCE):
+            return True
+    return False
+
+
+def _answered_at_once(messages):
+    # A frame to one neighbour that it acknowledges at once: a link-local
+    # class 1/2 message (a direct error, §12), acknowledged explicitly.
+    for m in messages:
+        if m.cls and m.mode == LINK_LOCAL:
             return True
     return False
 
@@ -849,7 +865,10 @@ class LinkEngine(Core):
                 if m is reply:
                     self._reply = None  # the reply on air
                     break
-        if sel.dest == ROOT and _awaits_reply(sel.messages):
+        dest = sel.dest
+        if (dest == ROOT and _awaits_reply(sel.messages)) or (
+            dest != BROADCAST and _answered_at_once(sel.messages)
+        ):
             self._defer(now + sel.toa_ms + self.reply_ms)  # the sender waits for the reply
         self.queue.commit(sel)
         self._attempts = 0

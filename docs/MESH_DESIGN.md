@@ -570,6 +570,26 @@ gets its share, not its relays' capacity.
   frames, or answering the presence at once behind a window kept after
   the presence only (the class 1 acknowledgements and the beacons left
   unprotected), only moved the failures between seeds.
+  - **After a direct error**: a frame to one neighbour (not a broadcast)
+    carrying a link-local class 1/2 message (a direct error, §12) is
+    followed by the same window at its sender; the nodes overhearing it
+    do not defer. Why: the addressee acknowledges such a message at once
+    (§12), and a sender with more errors queued started its next frame
+    at the same instant: the acknowledgement was lost to the sender
+    (half-duplex), and the next frame collided with it at its own
+    destination when that one heard the first addressee, so every error
+    was retried, its retry range doubling. In the host simulator (the
+    overloaded 64-node star with the root hidden, a seed where the relay,
+    cut off from the root, failed 62 held messages at once, and leaves
+    acting as parents 136 more), the errors took 6.1 transmissions each,
+    kept the channel at the relay 101–117 % busy for 150 s, and the relay
+    was without route for 232 s after the overload; with the window, same
+    seed: 1.7 transmissions per error, the channel at the relay at most
+    95 % busy while errors were sent, the relay without route for 40 s,
+    152 messages of 213 delivered instead of 63. Not after an upward
+    frame to a parent other than the root: that parent acknowledges
+    passively, by its forward, not at once. Cost: the sender's next frame
+    waits up to the window and a backoff (Delay, below).
   - **The root's immediate reply**: the root answers at once a relaying
     root child (one that forwarded an upward message for another node
     within the silence limit: its children may not hear the root) for its
@@ -2038,8 +2058,9 @@ sequences lost at a sender reboot are declared *gone*. Figures come from section
   last failure, longer than the holding): silent losses, although the
   origins were one hop away. Cost: an error to a neighbour origin is a
   frame of its own (one link destination per frame), where upward errors
-  share the frames to the parent; it is one hop instead of the path to
-  the root and back.
+  share the frames to the parent, and its sender keeps the reply window
+  after it, the origin acknowledging at once (§8); it is one hop instead
+  of the path to the root and back.
 - Class 1 thus delivers the message, or its origin gets an explicit
   failure (MP5), **except** when a relay that already acknowledged the
   message reboots before forwarding it: the message is then lost silently

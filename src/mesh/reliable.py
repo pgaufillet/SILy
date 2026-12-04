@@ -107,7 +107,9 @@ one an error (port 4, class 1) goes to the message's origin; an error
 about an error is never generated, only counted (``errors_dropped``).
 **Direct error** (§12): when the origin is a neighbour heard within the
 silence limit, the error goes to it link-local (``errors_direct``),
-whatever the route or the grounding (a direct error is never held); once
+whatever the route or the grounding (a direct error is never held); the
+origin acknowledges it at once, so its sender keeps the reply window
+after the frame before its next one (`mesh.link`, §8); once
 its attempts are exhausted it gets fresh ones, after a retry delay, while
 the origin is heard, for at most the holding from the first exhaustion
 (``_since``), then it is dropped and counted. **Error of an upward

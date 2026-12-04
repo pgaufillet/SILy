@@ -27,6 +27,7 @@ from mesh.link import (
     open_link,
 )
 from mesh.radio import CHANNEL, RX, RX_ERROR, SENSE, SENSE_ACTION, TX, TX_DONE
+from mesh.reliable import encode_acks
 from mesh.txqueue import TxQueue
 from sim.platform import FakePlatform
 from sim.prng import XorShift32
@@ -694,6 +695,61 @@ class ReplyWindow(unittest.TestCase):
             (f,), end = _drain(a, 0)
             a.submit(21, 0, ROOT, b"next")
             self.assertEqual(self._next_start(a, end), end, hop)
+
+
+def _error(seq):
+    # A direct error (§12): link-local, class 1, port 4.
+    return Message(frame.LINK_LOCAL, 1, ports.ERROR, bytes(10), seq=seq)
+
+
+class DirectReplyWindow(unittest.TestCase):
+    """§8 reply window after a frame carrying a link-local class 1 message (a
+    direct error) to one neighbour, which acknowledges it at once: the sender
+    keeps the window before its next frame. Not after a frame to every
+    neighbour, a class 0 frame to one, or an upward class 1 frame to a
+    parent other than the root (its acknowledgement is passive)."""
+
+    _next_start = ReplyWindow._next_start
+
+    def _first(self, engine, now=0):
+        # The engine's first frame on an idle channel: (frame, end, actions at TX_DONE).
+        self.assertEqual(_actions(engine, now)[0][0], SENSE)
+        actions = _actions(engine, now, (CHANNEL, False))
+        self.assertEqual(actions[0][0], TX)
+        f = actions[0][1]
+        toa = engine.toa_ms(len(f))
+        return f, now + toa, _actions(engine, now + toa, (TX_DONE, toa))
+
+    def test_sender_waits_after_a_direct_error(self):
+        a = _engine(A, seed=5)
+        a.send(_error(1), B)
+        a.send(_error(2), C)
+        f, end, actions = self._first(a)
+        self.assertEqual(frame.decode_header(f, len(f)).dest, B)
+        self.assertEqual(actions, [])  # no carrier sense at the frame's end
+        self.assertTrue(a.deadline() > end + a.reply_ms, a.deadline() - end)
+        self.assertEqual(_actions(a, end + a.reply_ms - 1), [])
+        start = self._next_start(a, end + a.reply_ms - 1)
+        self.assertTrue(
+            end + a.reply_ms < start <= end + a.reply_ms + CW_MIN * a.slot_ms + 1, start - end
+        )
+        self.assertEqual(a.counters.tx_messages[ports.ERROR], 2)  # the second, to C
+
+    def test_sender_does_not_wait_after_other_frames(self):
+        cases = (
+            (BROADCAST, _error(1)),  # no single addressee
+            (B, Message(frame.LINK_LOCAL, 0, ports.ACK, encode_acks(((B, 1),)))),  # class 0
+            (B, _class1()),  # upward, to a parent other than the root
+        )
+        for hop, message in cases:
+            a = _engine(A, seed=5)
+            a.send(message, hop)
+            a.send(_error(2), C)
+            f, end, actions = self._first(a)
+            self.assertEqual(frame.decode_header(f, len(f)).dest, hop)
+            self.assertEqual(actions[0][0], SENSE, hop)  # the next frame at once
+            ((kind, g),) = _actions(a, end, (CHANNEL, False))
+            self.assertEqual((kind, frame.decode_header(g, len(g)).dest), (TX, C), hop)
 
 
 class EngineChecks(unittest.TestCase):
