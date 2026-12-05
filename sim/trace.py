@@ -147,7 +147,8 @@ from sim.net import Board
 FORMAT = 1
 
 # Link counters reported by ``cnt`` records (`mesh.link.Counters`): the
-# decisions of class 1, medium access and reception a frame does not show.
+# decisions of class 1, medium access, reception and the counter-behind
+# notice a frame does not show.
 COUNTERS = (
     "retries",
     "reroutes",
@@ -182,6 +183,16 @@ COUNTERS = (
     "rx_malformed",
     "rx_no_handler",
     "duplicate_address",
+    "notices_sent",
+    "notices_capped",
+    "notices_received",
+    "jumps",
+    "notices_ahead",
+    "notices_echo",
+    "notices_ceiling",
+    "notices_twin",
+    "notices_quota",
+    "notices_malformed",
 )
 # DODAG (`mesh.dodag.Counters`) and routing (`mesh.routing.Counters`)
 # counters, and the Trickle resets.

@@ -8,9 +8,10 @@ where a scenario must exhaust them, so that runs stay short.
 import unittest
 
 from mesh import frame
-from mesh.counter import FrameCounter
-from mesh.frame import BROADCAST, ROOT
-from mesh.link import AUTH, KNOWN, QUOTA, REPLAYS
+from mesh.counter import CEILING, FrameCounter
+from mesh.frame import BROADCAST, LINK_LOCAL, ROOT, Message
+from mesh.link import AUTH, JUMPS, KNOWN, MARGIN, QUOTA, REPLAYS
+from mesh.ports import COUNTER_NOTICE
 from mesh.replay import ReplayTable
 from mesh.security import AUTHENTICATION, KeyRing, Security
 from sim.medium import COLLISION, OK
@@ -23,6 +24,7 @@ _WRONG_KEY = bytes(range(100, 116))
 
 A = 0x00A1
 B = 0x00B1
+C = 0x00C1
 F = 0x00F1
 R = 0x0010
 E = "eve"  # the attacker's radio
@@ -142,6 +144,11 @@ class ReplayAfterPowerLoss(unittest.TestCase):
         self.assertEqual(self.r.received(), self.payloads)
         self.assertEqual(self.r.engine.senders.get(A, REPLAYS), 5)  # since the reset
         self.assertEqual(self.r.boots, 2)
+        # Each burst gets A a notice (the rest within its backoff); A, whose
+        # counter is above R's baseline, ignores them.
+        self.assertEqual(self.r.engine.counters.notices_sent, 1)  # since the reset
+        a = self.s.engine.counters
+        self.assertEqual((a.notices_received, a.notices_ahead, a.jumps), (2, 2, 0))
 
     def test_power_loss_lets_each_old_frame_through_once(self):
         self.r.power_loss(off_ms=100)
@@ -161,6 +168,12 @@ class ReplayAfterPowerLoss(unittest.TestCase):
         self.assertEqual(len(self.r.received()), 11)
         self.assertEqual(engine.senders.get(A, REPLAYS), 15)
         self.assertEqual(engine.counters.rx_replay, 15)
+        # One notice to A, at the first rejection; the later ones within its
+        # backoff, which A's fresh frame does not end. Ignored: A's counter
+        # is above every replayed one.
+        self.assertEqual(engine.counters.notices_sent, 1)
+        a = self.s.engine.counters
+        self.assertEqual((a.notices_received, a.notices_ahead, a.jumps), (1, 1, 0))
 
     def test_replay_order_bounds_acceptances(self):
         # In decreasing counter order, the first replay sets the baseline at
@@ -351,3 +364,184 @@ class DuplicateAddress(unittest.TestCase):
         self.assertEqual(first.engine.counters.duplicate_address, 1)
         self.assertFalse(second.engine.address_conflict)
         self.assertEqual(net.medium.stats("first").rx_ok, 1)
+
+
+class ReplacementBoard(unittest.TestCase):
+    """§14: a board takes an address another board used, with a lower counter.
+
+    The home rehearsal's case: relay R keeps the baseline of the gateway's
+    address (0x0000) from a board with a high counter; that board is
+    switched off for good and a replacement with a lower counter starts at
+    the same address. R must accept the replacement without a power loss.
+    """
+
+    def test_replacement_gateway_accepted_without_power_loss(self):
+        net = Network(11, _KEY)
+        relay = net.add(R, next_hop=_to(ROOT))
+        old = net.add("old", address=ROOT, next_hop=_to(R), start=0x500000)
+        net.link_both(R, "old")
+        relay.listen(20)
+        before = [b"old %d" % i for i in range(3)]
+        for i, p in enumerate(before):
+            net.at(1000 + 1000 * i, old.submit, 20, 0, R, p)
+        net.at(5000, old.power_loss, 10**9)  # switched off for good
+        boards = {}
+
+        def replace():
+            boards["new"] = net.add("new", address=ROOT, next_hop=_to(R), start=0x100000)
+            net.link_both(R, "new")
+
+        net.at(6000, replace)
+        after = [b"new %d" % i for i in range(8)]
+        for i, p in enumerate(after):
+            net.at(7000 + 1000 * i, lambda p=p: boards["new"].submit(20, 0, R, p))
+        net.run(20000)
+        # The first frame of the replacement is rejected; its notice raises
+        # the replacement's counter, and the relay accepts what follows.
+        self.assertEqual(relay.received(), before + after[1:])
+        self.assertEqual(relay.boots, 1)
+        new = boards["new"].engine
+        self.assertEqual(new.counters.jumps, 1)
+        baseline = relay.engine.security.replay.highest(ROOT)
+        self.assertTrue(0x500002 + 65536 < baseline < 0x500002 + 65536 + 8, baseline)
+        self.assertEqual(relay.engine.counters.rx_replay, 1)
+        self.assertEqual(relay.engine.counters.notices_sent, 1)
+
+    def test_two_boards_behind_at_each_other_converge(self):
+        net = Network(12, _KEY)
+        # Earlier holders of A and C with high counters, each heard by the
+        # board that takes the other address.
+        old_a = net.add("old a", address=A, next_hop=_to(C), start=0x500000)
+        old_c = net.add("old c", address=C, next_hop=_to(A), start=0x500000)
+        a = net.add("a", address=A, next_hop=_to(C), start=0x100000)
+        c = net.add("c", address=C, next_hop=_to(A), start=0x100000)
+        net.medium.link("old a", "c")
+        net.medium.link("old c", "a")
+        net.link_both("a", "c")
+        a.listen(20)
+        c.listen(20)
+        net.at(1000, old_a.submit, 20, 0, C, b"old a")
+        net.at(1500, old_c.submit, 20, 0, A, b"old c")
+        net.at(3000, old_a.power_loss, 10**9)
+        net.at(3000, old_c.power_loss, 10**9)
+        for i in range(6):
+            net.at(5000 + 1000 * i, a.submit, 20, 0, C, b"a %d" % i)
+            net.at(5500 + 1000 * i, c.submit, 20, 0, A, b"c %d" % i)
+        net.run(15000)
+        # c rejects a's first frame and notifies it; a rejects that frame
+        # too, reads the notice in it (a notice is read even in a rejected
+        # frame), jumps, and notifies c in a frame c accepts: c jumps
+        # before its first message.
+        self.assertEqual(c.received(), [b"old a"] + [b"a %d" % i for i in range(1, 6)])
+        self.assertEqual(a.received(), [b"old c"] + [b"c %d" % i for i in range(6)])
+        self.assertEqual((a.engine.counters.jumps, c.engine.counters.jumps), (1, 1))
+        for board in (a, c):
+            self.assertTrue(board.engine.security.counter.peek() > 0x500000 + MARGIN)
+
+    def test_live_twin_bounded(self):
+        # Two boards at one address, hidden from each other, both heard by
+        # the relay: each jump of one makes the other behind.
+        net = Network(13, _KEY)
+        relay = net.add(R)
+        twins = [
+            net.add("t1", address=A, next_hop=_to(R), start=0x100000),
+            net.add("t2", address=A, next_hop=_to(R), start=0x200000),
+        ]
+        r = relay.engine.counters
+        jumped = []  # (time, the relay's notices sent so far) at each jump
+        for t in twins:
+            net.link_both(R, t.name)
+            t.engine.on_jump(lambda *_: jumped.append((net.now, r.notices_sent)))
+        period = relay.engine.neighbours.period_ms
+        minutes = 30
+        end = minutes * 60000
+        for i in range(minutes * 12):  # each twin every 5 s
+            for k, t in enumerate(twins):
+                net.at(1000 + 2500 * k + 5000 * i, t.submit, 20, 0, R, b"x")
+        net.run(end)
+        jumps = [t.engine.counters.jumps for t in twins]
+        self.assertTrue(max(jumps) <= JUMPS, jumps)
+        self.assertEqual(sum(jumps), 2 * JUMPS)  # the leapfrog, then the quota
+        refused = sum(t.engine.counters.notices_quota for t in twins)
+        self.assertTrue(refused > 0, refused)
+        # The relay's notices: the leading twin's frames, accepted, keep the
+        # backoff; the notices follow it (periods 0, 1, 3, 7, then every 8),
+        # well below the cap of one per period.
+        backoff = [0, 1, 3, 7] + list(range(15, end // period + 1, 8))
+        self.assertTrue(len(jumped) < r.notices_sent <= len(backoff), (r.notices_sent, backoff))
+        last, before = jumped[-1]
+        after = r.notices_sent - before
+        self.assertTrue(0 < after <= (end - last) // (8 * period) + 1, (after, last))
+        self.assertEqual(r.notices_capped, 0)
+
+    def test_replayed_notice_ignored(self):
+        # The relay's notice to a former board at A, recorded and replayed
+        # to the next board at A: its echo is not a counter that board sent.
+        net = Network(14, _KEY)
+        relay = net.add(R)
+        first = net.add("first", address=A, next_hop=_to(R), start=0x300000)
+        second = net.add("second", address=A, next_hop=_to(R), start=0x200000)
+        eve = net.sniffer(E)
+        net.link_both(R, "first")
+        net.medium.link(R, E)
+        relay.listen(20)
+        net.at(1000, first.submit, 20, 0, R, b"first")
+        net.at(2000, first.power_loss, 10**9)
+        net.at(3000, net.link_both, R, "second")
+        net.at(4000, second.submit, 20, 0, R, b"second 0")  # rejected: notified, jumps
+        net.at(6000, second.submit, 20, 0, R, b"second 1")
+        net.run(8000)
+        self.assertEqual(second.engine.counters.jumps, 1)
+        recorded = [f for _, f in eve.frames if _source(f) == R]
+        self.assertEqual(len(recorded), 1)  # the notice
+        second_high = second.engine.security.counter.peek() - 1
+        net.at(9000, second.power_loss, 10**9)
+        boards = {}
+
+        def replace():
+            boards["third"] = net.add("third", address=A, next_hop=_to(R), start=0x100000)
+            net.link_both(R, "third")
+            net.medium.link(E, "third")
+
+        net.at(10000, replace)
+        eve.inject(recorded, 11000, 500)  # before the third board sends anything
+        net.run(12000)
+        third = boards["third"].engine
+        self.assertEqual((third.counters.notices_echo, third.counters.jumps), (1, 0))
+        self.assertEqual(third.security.counter.peek(), 0x100000)
+        # The relay's own notice: above everything the second board sent.
+        # The third board starts sending 8 presence periods after the
+        # relay's last rejection from A: a new episode, notified at once.
+        later = 8 * relay.engine.neighbours.period_ms
+        for i in range(3):
+            t = later + 13000 + 1000 * i
+            net.at(t, lambda i=i: boards["third"].submit(20, 0, R, b"third %d" % i))
+        net.run(later + 20000)
+        self.assertEqual(third.counters.jumps, 1)
+        self.assertTrue(third.security.counter.peek() > second_high + MARGIN)
+        self.assertEqual(relay.received(), [b"first", b"second 1", b"third 1", b"third 2"])
+
+    def test_forged_notice_beyond_the_ceiling_refused(self):
+        # A key holder (insider) sends notices of its choice: the counter
+        # never goes above the ceiling.
+        net = Network(15, _KEY)
+        board = net.add(A, next_hop=_to(R), start=0x100000)
+        insider = net.add(R)
+        net.link_both(A, R)
+        net.at(1000, board.submit, 20, 0, R, b"x")  # counter 0x100000
+
+        def forge(x):
+            payload = bytearray(6)
+            payload[:3] = x.to_bytes(3, "little")
+            payload[3:] = (0x100000).to_bytes(3, "little")  # an echo the board sent
+            insider.engine.send(Message(LINK_LOCAL, 0, COUNTER_NOTICE, payload), A)
+            insider.node.wake()
+
+        net.at(2000, forge, CEILING - MARGIN)  # the jump would end at CEILING + 1
+        net.run(3000)
+        e = board.engine
+        self.assertEqual((e.counters.notices_ceiling, e.counters.jumps), (1, 0))
+        self.assertEqual(e.security.counter.peek(), 0x100001)
+        net.at(4000, forge, CEILING - MARGIN - 1)
+        net.run(5000)
+        self.assertEqual(e.security.counter.peek(), CEILING)

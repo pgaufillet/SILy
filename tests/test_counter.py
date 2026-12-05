@@ -2,7 +2,7 @@
 
 import unittest
 
-from mesh.counter import BLOCK, COUNTER_LIMIT, RANDOM_RANGE, RECORD_KEY, FrameCounter
+from mesh.counter import BLOCK, CEILING, COUNTER_LIMIT, RANDOM_RANGE, RECORD_KEY, FrameCounter
 from sim.platform import FakePlatform
 from sim.prng import XorShift32
 
@@ -129,3 +129,91 @@ class Exhaustion(unittest.TestCase):
         counter = _counter(platform)
         self.assertTrue(counter.exhausted)
         self.assertEqual(counter.next(), None)
+
+
+def _failing_commit():
+    raise OSError("flash write failed")
+
+
+class Jumps(unittest.TestCase):
+    """`FrameCounter.raise_to`: the jump on a counter-behind notice (§14)."""
+
+    def test_target_recorded_before_use(self):
+        platform = _platform(start=0)
+        counter = _counter(platform)
+        for _ in range(3):
+            counter.next()
+        commits = platform.flash.commits
+        self.assertTrue(counter.raise_to(100000))
+        self.assertEqual(platform.flash.commits, commits + 1)  # one commit
+        platform.flash.drop_uncommitted()
+        self.assertEqual(_record(platform.storage), 100000 + BLOCK)
+        self.assertEqual(counter.next(), 100000)
+        # A power loss right after the jump: the next boot starts above it.
+        platform.power_loss()
+        self.assertEqual(_counter(platform).next(), 100000 + BLOCK)
+
+    def test_failed_commit_leaves_the_counter_unmoved(self):
+        platform = _platform(start=0)
+        counter = _counter(platform)
+        counter.next()
+        platform.storage.commit = _failing_commit
+        self.assertRaises(OSError, counter.raise_to, 100000)
+        self.assertEqual(counter.peek(), 1)
+        self.assertEqual(counter.jumps, 0)
+        self.assertFalse(counter.sent_since_boot(100000))
+        del platform.storage.commit
+        platform.flash.drop_uncommitted()
+        self.assertEqual(_record(platform.storage), BLOCK)
+        self.assertEqual(counter.next(), 1)  # within the block recorded at boot
+
+    def test_never_down(self):
+        platform = _platform(start=5 * BLOCK)
+        counter = _counter(platform)
+        counter.next()
+        commits = platform.flash.commits
+        record = _record(platform.storage)
+        for target in (5 * BLOCK + 1, 5 * BLOCK, 0):
+            self.assertFalse(counter.raise_to(target), target)
+        self.assertEqual((counter.peek(), counter.jumps), (5 * BLOCK + 1, 0))
+        self.assertEqual((platform.flash.commits, _record(platform.storage)), (commits, record))
+        # A target inside the block already recorded: the record never goes down.
+        self.assertTrue(counter.raise_to(5 * BLOCK + 10))
+        self.assertEqual(counter.peek(), 5 * BLOCK + 10)
+        self.assertEqual(_record(platform.storage), 7 * BLOCK)
+
+    def test_ceiling(self):
+        platform = _platform(start=0)
+        counter = _counter(platform)
+        commits = platform.flash.commits
+        self.assertFalse(counter.raise_to(CEILING + 1))
+        self.assertEqual((counter.peek(), platform.flash.commits), (0, commits))
+        self.assertTrue(counter.raise_to(CEILING))
+        self.assertEqual(counter.next(), CEILING)
+        self.assertFalse(counter.exhausted)
+
+    def test_sent_since_boot_excludes_the_ranges_jumped_over(self):
+        platform = _platform(start=1000)
+        counter = _counter(platform)
+        self.assertFalse(counter.sent_since_boot(1000))  # nothing sent yet
+        for _ in range(3):
+            counter.next()  # 1000-1002
+        self.assertTrue(counter.raise_to(5000))
+        for _ in range(2):
+            counter.next()  # 5000-5001
+        self.assertTrue(counter.raise_to(9000))
+        self.assertEqual(counter.jumps, 2)
+        sent = {c: counter.sent_since_boot(c) for c in (999, 1000, 1002, 1003, 4999, 5000)}
+        self.assertEqual(
+            sent, {999: False, 1000: True, 1002: True, 1003: False, 4999: False, 5000: True}
+        )
+        for c, expected in ((5001, True), (5002, False), (8999, False), (9000, False)):
+            self.assertEqual(counter.sent_since_boot(c), expected, c)
+        counter.next()
+        self.assertTrue(counter.sent_since_boot(9000))
+        self.assertFalse(counter.sent_since_boot(9001))
+        # Since boot: a reboot forgets what the previous boot sent.
+        platform.reset()
+        counter = _counter(platform)
+        self.assertEqual(counter.jumps, 0)
+        self.assertFalse(counter.sent_since_boot(9000))

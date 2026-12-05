@@ -145,7 +145,7 @@ they mirror (file:line, `src/mesh`).
 | `KMiss` | a relay X failing, its child C switching to another parent of its set and reporting, the root's silent-node alarm | T = 20 ticks |
 | `AckWindow` | a relay's acknowledgement window, ETX and advertised rank under lost acknowledgements: P4, bad-link detection | samples |
 | `LinkCut` | a link cut (both ways, or one way) and its return: P3 | T = 4 ticks |
-| `CounterNotice` | the counter-behind notice (designed, not coded: the model quotes the design): storm, grounded counters, nonce repeats, outsider replays, insider notices (last section) | events |
+| `CounterNotice` | the counter-behind notice (checked before the code, which follows it): storm, grounded counters, nonce repeats, outsider replays, insider notices (last section) | events |
 
 ### Properties
 
@@ -1442,18 +1442,22 @@ How each fix is implemented, what it costs, and the limits accepted.
 
 # CounterNotice: counter-behind notice
 
-`CounterNotice.tla` models a mechanism designed and not yet coded
-(MESH_DESIGN §14, nonce and replay protection), to find its flaws before
-the code. A board that takes an address another board used (a replacement
-gateway, a role address) with a lower frame counter is rejected as a replay
-by every neighbour that heard the previous holder, until each is
-power-cycled. In the design a neighbour R that rejects a frame of link
-source S as a replay (tag verified, counter ≤ R's baseline X for S) sends S
-a link-local notice carrying X and E, the lowest counter R rejected from S
-since its last notice to S (the echo), and a board at S raises its next
-counter to X + MARGIN + 1: notifier rules N1 (no notice to R's own
-address), N2 and N3 (backoff per source from one presence period to 8, at
-most 2 notices per period), N4 (the notice frame: X read when it goes on
+`CounterNotice.tla` models the counter-behind notice (MESH_DESIGN §14:
+nonce, replay protection, counter-behind notice). It was checked before
+the code, to find the mechanism's flaws; the code follows the rules below,
+and the model's header quotes it (file:line; known differences below).
+A board that takes an address
+another board used (a replacement gateway, a role address) with a lower
+frame counter is rejected as a replay by every neighbour that heard the
+previous holder, until each is power-cycled. A neighbour R that rejects a
+frame of link source S as a replay (tag verified, counter ≤ R's baseline
+X for S) sends S a link-local notice (port 11) carrying X and E, the
+lowest counter R rejected from S since its last notice to S (the echo),
+and a board at S raises its next counter to X + MARGIN + 1
+(link.py:1148-1287, `FrameCounter.raise_to`, counter.py:84-99): notifier
+rules N1 (no notice to R's own address), N2 and N3 (backoff per source
+from one presence period to 8, back to one after 8 periods without a
+rejection, at most 1 notice per period), N4 (the notice frame: X read when it goes on
 air, a newer rejection with a lower counter lowering the echo of a queued
 notice, an accepted frame of S dropping it); sender rules J1 (acted upon
 also inside a frame rejected as a replay), J2 (jump only if the next
@@ -1462,11 +1466,13 @@ ceiling), J4 (at most K jumps per boot), J5 (no jump while the own address
 was heard within the silence limit: an accepted frame of that address
 whose counter the board did not send since boot), J7 (acted upon only if
 the board sent E since boot; "sent since boot" excludes the at most K
-ranges jumped over). The reporting of jumps and the alert (J6, J8) are
-not modelled. The model quotes the design; references to the
-code come with the code. Two questions: no storm (no chain where handling
-a notice triggers the mechanism again), no weakening of security.
-Configurations `cfg/CounterNotice_<scenario>_<case>.cfg`.
+ranges jumped over). The code's parameters: MARGIN 65 536, ceiling
+0xC00000, K = 3, backoff 1 to 8 presence periods over 8 sources (back to 1
+after 8 periods without a rejection), 1 notice per presence period
+(link.py:217-222, counter.py:41). The reporting of jumps and the alert
+(J6, J8) are not modelled. Two questions: no storm (no chain where
+handling a notice triggers the mechanism again), no weakening of
+security. Configurations `cfg/CounterNotice_<scenario>_<case>.cfg`.
 
 ## Scope and abstractions
 
@@ -1526,7 +1532,33 @@ Configurations `cfg/CounterNotice_<scenario>_<case>.cfg`.
   N2 (an eviction sends a notice earlier and forgets the lowest counter
   kept, which an outsider replaying frames of other sources might use
   against the lowest echo), counters wrapping, an insider forging data
-  frames.
+  frames, a malformed notice (a port 11 message not link-local, in a frame
+  to another link destination or shorter than 6 B: counted and ignored,
+  link.py:1260-1262).
+
+## Known differences with the code
+
+- **Backoff kept across acceptances**: in the model an accepted frame of
+  the source reopens the notifier's gate; in the code it drops the
+  notice queued to the source and the lowest counter kept, but keeps the
+  backoff (link.py:1030-1031, 1229-1237), whose gap goes back to one
+  presence period only after 8 periods without a rejection from the
+  source (link.py:1187-1190). With a live twin the frames of the twin
+  ahead, accepted, then no longer reopen it: once both twins have spent
+  their K jumps, the notices to the address run at the backoff, one per 8
+  presence periods per notifier hearing both, for as long as both twins
+  live. The model's convergence holds for the code: without a live twin
+  a notifier's baseline for an address rises only on frames of the board
+  at that address, which is then not behind there, and after its jump no
+  rejection of it follows at that notifier; the backoff kept across those
+  acceptances delays no notice the board needs. The model bounds the
+  jumps (`_twin_safe`), not the rate of notices, which it does not
+  distinguish.
+- **A notice dropped too late**: a notice already packed in the frame
+  being sent when an accepted frame of its source drops it still goes on
+  air, with the notifier's new baseline (link.py:1239-1248); the model
+  drops it. A genuine notice: the board ahead, the one just accepted,
+  ignores it (J2).
 
 ## Properties
 

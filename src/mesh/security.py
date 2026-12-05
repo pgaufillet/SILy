@@ -127,7 +127,9 @@ class Security:
         are decrypted in place (`mesh.frame.decode_messages` next) and the
         sender's counter recorded. Otherwise returns the reason:
         `frame.LENGTH`, `frame.VERSION`, `AUTHENTICATION` (buf left as
-        received) or `REPLAY`.
+        received) or `REPLAY` (authentic: the messages decrypted in place,
+        as accepted; the link engine reads the counter-behind notices
+        there, `mesh.link`).
         """
         try:
             frame.decode_header(buf, length, header)

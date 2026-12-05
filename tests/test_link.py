@@ -4,7 +4,7 @@ import unittest
 
 from mesh import frame, ports
 from mesh import profile as profiles
-from mesh.counter import COUNTER_LIMIT, RECORD_KEY
+from mesh.counter import CEILING, COUNTER_LIMIT, RECORD_KEY, FrameCounter
 from mesh.frame import BROADCAST, ROOT, Header, Message
 from mesh.link import (
     AUTH,
@@ -15,7 +15,9 @@ from mesh.link import (
     CW_MAX,
     CW_MIN,
     EXHAUSTED,
+    JUMPS,
     KNOWN,
+    MARGIN,
     NO_ROUTE,
     ORIGIN_QUOTA,
     QUEUE_FULL,
@@ -26,7 +28,10 @@ from mesh.link import (
     SenderCounters,
     open_link,
 )
+from mesh.neighbours import silence_ms
 from mesh.radio import CHANNEL, RX, RX_ERROR, SENSE, SENSE_ACTION, TX, TX_DONE
+from mesh.replay import ReplayTable
+from mesh.security import KeyRing, Security
 from mesh.txqueue import TxQueue
 from sim.platform import FakePlatform
 from sim.prng import XorShift32
@@ -41,6 +46,7 @@ _WINDOW = 60000
 A = 0x00A1
 B = 0x00B1
 C = 0x00C1
+D = 0x00D1
 
 
 def _engine(address, seed=1, key=_KEY, hop=None, start=None, profile=_EU, budget=_BUDGET):
@@ -179,7 +185,7 @@ class Dispatch(unittest.TestCase):
         e = _engine(A)
         for port in (0, 1, 9, 15, 256, -1):
             self.assertRaises(ValueError, e.bind, port, print)
-        for port in (0, 11, 15, 16, 200):
+        for port in (0, 12, 15, 16, 200):
             self.assertRaises(ValueError, e.bind_mesh, port, print)
         e.bind(16, print)
         e.bind(255, print)
@@ -323,6 +329,8 @@ class Reception(unittest.TestCase):
         self.assertEqual(self.receiver.counters.rx_replay, 2)
         self.assertEqual(self.receiver.senders.get(A, REPLAYS), 2)
         self.assertEqual(self.heard, [(A, frame.decode_header(f, len(f)).counter)])
+        # A notice to A (§14) at the first replay; the second within its backoff.
+        self.assertEqual(self.receiver.counters.notices_sent, 1)
 
     def test_wrong_key_counted_per_sender(self):
         stranger = _engine(C, seed=3, key=_OTHER_KEY, hop=B)
@@ -719,3 +727,314 @@ class EngineChecks(unittest.TestCase):
         e.step(2, (TX_DONE, 30))
         self.assertEqual((e.counters.unexpected, e.counters.tx_frames), (2, 0))
         self.assertRaises(ValueError, e.step, 3, (99,))
+
+
+# --- Counter-behind notice (§14) ---------------------------------------------
+
+
+def _le24(value):
+    return bytes((value & 0xFF, (value >> 8) & 0xFF, value >> 16))
+
+
+def _notice(x, echo, extra=b""):
+    """A counter-behind notice: the notifier's baseline x, then the echo."""
+    return Message(frame.LINK_LOCAL, 0, ports.COUNTER_NOTICE, _le24(x) + _le24(echo) + extra)
+
+
+def _history(engine, count, dest=B):
+    """Return count frames of engine to dest (port 20), sent from its current time."""
+    frames = []
+    now = engine.now
+    for i in range(count):
+        engine.submit(20, 0, dest, b"%d" % i)
+        out, now = _drain(engine, now)
+        frames += out
+    return frames
+
+
+def _sealed(engine, dest, messages):
+    """Return the one frame of engine to link destination dest carrying messages
+    (and whatever it already queued for dest)."""
+    for m in messages:
+        engine.send(m, dest)
+    frames, _ = _drain(engine, engine.now)
+    assert len(frames) == 1
+    return frames[0]
+
+
+def _opened(f):
+    """Return (header, messages) of frame f, opened under the network key."""
+    platform = FakePlatform(XorShift32(99))
+    security = Security(
+        KeyRing(_KEY), FrameCounter(platform.storage, platform.random), ReplayTable()
+    )
+    buf = bytearray(f)
+    h = Header(0, 0, 0, 0)
+    assert security.receive(buf, len(buf), h) is None
+    return h, frame.decode_messages(buf, frame.HEADER_SIZE, len(buf) - frame.TAG_SIZE)
+
+
+def _notices(frames):
+    """Return [(link destination, x, echo)] of the notices frames carry."""
+    out = []
+    for f in frames:
+        h, messages = _opened(f)
+        for m in messages:
+            if m.port == ports.COUNTER_NOTICE:
+                p = bytes(m.payload)
+                x = int.from_bytes(p[:3], "little")
+                out.append((h.dest, x, int.from_bytes(p[3:6], "little")))
+    return out
+
+
+class Notifier(unittest.TestCase):
+    """The receiver's side: a frame rejected as a replay gets its link source
+    a notice (the receiver's baseline X, the lowest rejected counter E)."""
+
+    def setUp(self):
+        self.frames = _history(_engine(A, hop=B, start=1000), 12)  # counters 1000-1011
+        self.r = _engine(B, seed=2)
+        self.period = self.r.neighbours.period_ms
+        _rx(self.r, 0, self.frames[9])  # baseline 1009
+
+    def _notified(self, now, i):
+        # Replay frames[i] at now; return the notices sent then.
+        acts = _rx(self.r, now, self.frames[i])
+        frames, _ = _drain(self.r, now, acts)
+        return _notices(frames)
+
+    def test_replay_notified_at_once(self):
+        acts = _rx(self.r, 100, self.frames[5])
+        self.assertEqual(acts, [SENSE_ACTION])
+        frames, _ = _drain(self.r, 100, acts)
+        self.assertEqual(_notices(frames), [(A, 1009, 1005)])
+        _, (m,) = _opened(frames[0])
+        self.assertEqual((m.mode, m.cls, len(m.payload)), (frame.LINK_LOCAL, 0, 6))
+        c = self.r.counters
+        sent = c.tx_messages[ports.COUNTER_NOTICE]
+        self.assertEqual((c.rx_replay, c.notices_sent, sent), (1, 1, 1))
+
+    def test_notice_goes_at_repair_priority(self):
+        self.r.dutycycle.start(0, 9000)  # above 80 %: reports of priority 2 and 3 dropped
+        self.assertEqual(self._notified(100, 5), [(A, 1009, 1005)])
+        self.assertEqual(self.r.counters.duty_dropped, 0)
+
+    def test_no_notice_to_the_own_address(self):
+        twin = _engine(B, seed=7, hop=A, start=5000)  # another board at the receiver's address
+        f = _history(twin, 2, dest=A)
+        _rx(self.r, 100, f[1])  # accepted, then dropped: duplicate address
+        acts = _rx(self.r, 200, f[0])  # rejected as a replay
+        c = self.r.counters
+        self.assertEqual((c.duplicate_address, c.rx_replay, c.notices_sent), (1, 1, 0))
+        self.assertEqual((acts, len(self.r.queue)), ([], 0))
+
+    def test_backoff_doubles_up_to_eight_periods(self):
+        p = self.period
+        times = []
+        for k in range(51):  # a replay every half period for 25 periods
+            now = 100 + k * p // 2
+            times += [now - 100 for _ in self._notified(now, k % 9)]
+        self.assertEqual(times, [0, p, 3 * p, 7 * p, 15 * p, 23 * p])
+
+    def test_backoff_kept_across_an_acceptance(self):
+        q = self.period // 4
+        self.assertEqual(len(self._notified(100, 0) + self._notified(100 + 4 * q, 3)), 2)
+        # The next notice two periods after the last one, at 100 + 12 q.
+        self.assertEqual(self._notified(100 + 5 * q, 1), [])  # echo 1001
+        _rx(self.r, 100 + 6 * q, self.frames[10])  # a fresh frame of A: the echo forgotten
+        self.assertEqual(self._notified(100 + 7 * q, 4), [])  # the backoff kept
+        self.assertEqual(self._notified(100 + 12 * q, 6), [(A, 1010, 1004)])
+
+    def test_backoff_restarts_after_eight_quiet_periods(self):
+        p = self.period
+        for t in (0, p, 3 * p):  # gaps 1, 2, 4: the next one 8 periods
+            self.assertEqual(len(self._notified(100 + t, 0)), 1)
+        # A rejection 8 periods minus 1 ms after the last one: the same
+        # episode, notified (the backoff passed), the gap still 8 periods.
+        self.assertEqual(len(self._notified(100 + 11 * p - 1, 0)), 1)
+        self.assertEqual(self._notified(100 + 12 * p - 1, 0), [])
+        # 8 periods without a rejection: a new episode, the gap one period.
+        self.assertEqual(len(self._notified(100 + 20 * p - 1, 0)), 1)
+        self.assertEqual(len(self._notified(100 + 21 * p - 1, 0)), 1)
+
+    def test_at_most_one_notice_per_period(self):
+        p = self.period
+        others = [
+            _history(_engine(address, seed=address, hop=B, start=2000), 2) for address in (C, D)
+        ]
+        _rx(self.r, 10, others[0][1])
+        _rx(self.r, 11, others[1][1])
+        out = []
+        now = 100
+        for f in (self.frames[0], others[0][0], others[1][0]):  # three sources rejected
+            acts = _rx(self.r, now, f)
+            frames, now = _drain(self.r, now, acts)
+            out += _notices(frames)
+        self.assertEqual(out, [(A, 1009, 1000)])
+        self.assertEqual(self.r.counters.notices_capped, 2)
+        # One period after the first notice: the third source's next rejection.
+        acts = _rx(self.r, 100 + p, others[1][0])
+        frames, now = _drain(self.r, 100 + p, acts)
+        self.assertEqual(_notices(frames), [(D, 2001, 2000)])
+        self.assertEqual(self._notified(now + 1, 0), [])  # capped: within its period
+        self.assertEqual(self.r.counters.notices_capped, 3)
+
+    def test_echo_is_the_lowest_rejected_since_the_last_notice(self):
+        p = self.period
+        acts = _rx(self.r, 100, self.frames[5])  # notice queued: echo 1005
+        _rx(self.r, 101, self.frames[2])  # lower: the queued notice carries it
+        _rx(self.r, 102, self.frames[7])
+        frames, _ = _drain(self.r, 103, acts)
+        self.assertEqual(_notices(frames), [(A, 1009, 1002)])
+        _rx(self.r, 100 + p // 2, self.frames[6])  # within the backoff, the lowest since
+        self.assertEqual(self._notified(100 + p, 8), [(A, 1009, 1006)])
+
+    def test_accepted_frame_drops_the_queued_notice(self):
+        acts = _rx(self.r, 100, self.frames[5])
+        acts = _actions(self.r, 101, (CHANNEL, True))  # busy: backoff, the frame packed again
+        self.assertEqual((acts, len(self.r.queue)), ([], 1))
+        _rx(self.r, 102, self.frames[10])  # a fresh frame of A: baseline 1010
+        self.assertEqual(len(self.r.queue), 0)
+        frames, _ = _drain(self.r, self.r.deadline())
+        self.assertEqual(frames, [])
+        # Its backoff kept: the next notice one period after the dropped one.
+        self.assertEqual(self._notified(200, 5), [])
+        self.assertEqual(self._notified(100 + self.period, 7), [(A, 1010, 1005)])
+
+    def test_notice_on_air_carries_the_baseline_of_that_instant(self):
+        acts = _rx(self.r, 100, self.frames[5])  # packed, the channel sensed
+        _rx(self.r, 101, self.frames[10])  # accepted meanwhile: baseline 1010
+        frames, _ = _drain(self.r, 102, acts)
+        self.assertEqual(_notices(frames), [(A, 1010, 1005)])
+        self.assertEqual(len(self.r.queue), 0)
+
+
+class NoticeReceiver(unittest.TestCase):
+    """The side of the board behind: a notice addressed to it raises its
+    next counter to the notifier's baseline X + MARGIN + 1."""
+
+    def setUp(self):
+        self.b = _engine(A, hop=B, start=1000)
+        _history(self.b, 2)  # counters 1000 and 1001 sent
+        self.notifier = _engine(B, seed=2, hop=A, start=50000)
+        self.jumps = []
+        self.b.on_jump(lambda *args: self.jumps.append(args))
+
+    def _notify(self, message, dest=A, now=None):
+        # The notifier's frame carrying message to dest, received by the board.
+        f = _sealed(self.notifier, dest, [message])
+        _rx(self.b, self.b.now + 100 if now is None else now, f)
+
+    def _next(self):
+        return self.b.security.counter.peek()
+
+    def _counts(self):
+        c = self.b.counters
+        return (
+            c.notices_received,
+            c.jumps,
+            c.notices_ahead,
+            c.notices_echo,
+            c.notices_ceiling,
+            c.notices_twin,
+            c.notices_quota,
+            c.notices_malformed,
+        )
+
+    def test_jump_above_the_notifiers_baseline(self):
+        self._notify(_notice(200000, 1001))
+        new = 200000 + MARGIN + 1
+        self.assertEqual(self._next(), new)
+        self.assertEqual(self.jumps, [(1002, new, B, 200000, 1001)])
+        self.assertEqual(self._counts(), (1, 1, 0, 0, 0, 0, 0, 0))
+        (f,) = _history(self.b, 1)
+        self.assertEqual(frame.decode_header(f, len(f)).counter, new)
+
+    def test_board_ahead_ignores_it(self):
+        self._notify(_notice(1001, 1001))  # next counter 1002, above X
+        self.assertEqual((self._next(), self.jumps), (1002, []))
+        self._notify(_notice(1002, 1001))  # next counter = X: behind
+        self.assertEqual(self._next(), 1002 + MARGIN + 1)
+        self.assertEqual(self._counts(), (2, 1, 1, 0, 0, 0, 0, 0))
+
+    def test_echo_must_be_a_counter_sent_since_boot(self):
+        for echo in (999, 1002, 0xFFFFFF):  # before the start; not sent yet
+            self._notify(_notice(5000, echo))
+        self.assertEqual((self._next(), self.b.counters.notices_echo), (1002, 3))
+        self._notify(_notice(5000, 1000))
+        (f,) = _history(self.b, 1)  # counter 5000 + MARGIN + 1
+        self._notify(_notice(80000, 5000))  # jumped over, never sent
+        self.assertEqual(self.b.counters.notices_echo, 4)
+        self._notify(_notice(80000, frame.decode_header(f, len(f)).counter))
+        self.assertEqual(self._next(), 80000 + MARGIN + 1)
+        self.assertEqual(self.b.counters.jumps, 2)
+
+    def test_ceiling(self):
+        self._notify(_notice(CEILING - MARGIN, 1001))  # the jump would end above it
+        self.assertEqual((self._next(), self.b.counters.notices_ceiling), (1002, 1))
+        self._notify(_notice(CEILING - MARGIN - 1, 1001))
+        self.assertEqual(self._next(), CEILING)
+
+    def test_three_jumps_per_boot(self):
+        for _ in range(JUMPS + 1):
+            (f,) = _history(self.b, 1)
+            c = frame.decode_header(f, len(f)).counter
+            self._notify(_notice(c + 100, c))
+        self.assertEqual(self._next(), c + 1)  # the last one refused
+        self.assertEqual(len(self.jumps), JUMPS)
+        self.assertEqual(self._counts(), (4, 3, 0, 0, 0, 0, 1, 0))
+
+    def test_no_jump_while_another_board_heard_at_the_own_address(self):
+        twin = _engine(A, seed=7, hop=B, start=9000)
+        (f,) = _history(twin, 1)
+        t = self.b.now + 100
+        _rx(self.b, t, f)  # accepted: a counter the board never sent
+        self.assertEqual((self.b.counters.duplicate_address, self.b.own_heard), (1, t))
+        limit = silence_ms(self.b.neighbours.period_ms)
+        self._notify(_notice(20000, 1001), now=t + limit - 1)
+        self.assertEqual((self._next(), self.b.counters.notices_twin), (1002, 1))
+        self._notify(_notice(20000, 1001), now=t + limit)
+        self.assertEqual(self._next(), 20000 + MARGIN + 1)
+
+    def test_own_frame_replayed_is_no_evidence(self):
+        (f,) = _history(self.b, 1)  # counter 1002
+        _rx(self.b, self.b.now + 100, f)  # an outsider replays it to the board: accepted
+        self.assertEqual((self.b.counters.duplicate_address, self.b.own_heard), (1, None))
+        self._notify(_notice(20000, 1002))
+        self.assertEqual(self._next(), 20000 + MARGIN + 1)
+
+    def test_acted_upon_in_a_frame_rejected_as_a_replay(self):
+        n = self.notifier
+        n.submit(20, 0, A, b"beside the notice")
+        old = _sealed(n, A, [_notice(20000, 1001)])
+        n.submit(20, 0, A, b"later")
+        (fresh,), _ = _drain(n, n.now)
+        inbox = _Inbox()
+        self.b.bind(20, inbox)
+        seen = []
+        self.b.heard = lambda h, rssi, snr, now: seen.append(("heard", h.counter))
+        self.b.decoded = lambda h, messages, entry, now: seen.append(("decoded", h.counter))
+        _rx(self.b, self.b.now + 100, fresh)
+        _rx(self.b, self.b.now + 100, old)  # rejected as a replay: its notice only
+        self.assertEqual(self._next(), 20000 + MARGIN + 1)
+        self.assertEqual(self.b.counters.rx_replay, 1)
+        self.assertEqual(inbox.messages, [(B, 20, b"later")])
+        counter = frame.decode_header(fresh, len(fresh)).counter
+        self.assertEqual(seen, [("heard", counter), ("decoded", counter)])
+
+    def test_replayed_frame_to_another_address_ignored(self):
+        old = _sealed(self.notifier, C, [_notice(20000, 1001)])
+        fresh = _sealed(self.notifier, A, [Message(frame.LINK_LOCAL, 0, 20, b"x")])
+        _rx(self.b, self.b.now + 100, fresh)
+        _rx(self.b, self.b.now + 100, old)
+        self.assertEqual(self._next(), 1002)
+        self.assertEqual(self._counts(), (0, 0, 0, 0, 0, 0, 0, 0))
+
+    def test_short_payload_and_broadcast_ignored_longer_payload_read(self):
+        short = Message(frame.LINK_LOCAL, 0, ports.COUNTER_NOTICE, _le24(20000) + b"\xe9\x03")
+        self._notify(short)
+        self._notify(_notice(20000, 1001), dest=BROADCAST)
+        self.assertEqual((self._next(), self.b.counters.notices_malformed), (1002, 2))
+        self._notify(_notice(20000, 1001, extra=b"\x01\x02"))  # the first 6 bytes
+        self.assertEqual(self._next(), 20000 + MARGIN + 1)
+        self.assertEqual(self._counts(), (3, 1, 0, 0, 0, 0, 0, 2))
