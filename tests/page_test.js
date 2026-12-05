@@ -231,6 +231,16 @@ G.alarms = {
     j.mesh.beyond = 3;
     assert.ok(keys(P.alarms(view(j), null)).includes("beyond"));
   },
+  another_board_at_the_own_address() {
+    const A = P.alarms(view(gateway({twin_s: 12})), null), x = A.find(x => x.k == "twin");
+    assert.ok(x, "raised");
+    assert.deepStrictEqual([x.l, x.a, x.t + " " + x.v], [2, 0, "gateway address 0 shared with another board, heard 12 s ago"]);
+    assert.deepStrictEqual(keys(P.alarms(view(nodeBox({twin_s: 0})), null)), ["twin"]);
+    assert.ok(!keys(P.alarms(view(gateway({twin_s: null})), null)).includes("twin"));
+    const S = run([[gateway(), T0], [gateway({twin_s: 3}), T0 + 5000], [gateway({twin_s: null}), T0 + 10000]]);
+    assert.deepStrictEqual(texts(S).slice(0, 2),
+      ["cleared: gateway address 0 shared", "alarm: gateway address 0 shared with another board, heard 3 s ago"]);
+  },
   node_box_detached() {
     const A = P.alarms(view(nodeBox({attached: false})), null);
     assert.deepStrictEqual(keys(A), ["det"]);

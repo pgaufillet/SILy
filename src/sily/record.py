@@ -45,7 +45,12 @@ since the board's boot) and ``k``, its kind:
   polled once a second; each with the parent set's counters ``sw``,
   ``det``, ``flt``, so that a change undone between two polls shows),
   ``fail`` (a failure of an own message: ``dst``, ``port``, ``seq``,
-  ``why`` the reason), ``display`` (the display absent at start or
+  ``why`` the reason), ``jump`` (`jump`: the frame counter raised on a
+  counter-behind notice, ``mesh.link``: ``old`` and ``new`` next counter,
+  ``src`` the notifier, ``x`` its baseline for this box, ``echo`` the
+  counter of this box it echoed), ``twin`` (another board heard at the
+  box's own address, at the start of an episode, `twin`: ``heard`` the
+  ``t`` of its last frame), ``display`` (the display absent at start or
   failing: ``err``; the application goes on without it), ``wifi`` (the
   access point or the web server failing at start: ``err``; the
   application goes on without them);
@@ -64,7 +69,7 @@ and the operating mode (`MODES`, bits 6-7).
 """
 
 from mesh.frame import RANK_INFINITE
-from mesh.neighbours import EXPIRY_PERIODS
+from mesh.neighbours import EXPIRY_PERIODS, silence_ms
 from mesh.ports import PRESENCE, TOPOLOGY
 from sily.config import ap_ssid
 
@@ -129,6 +134,23 @@ LINK = (
     ("dup", "duplicates"),
     ("es", "errors_sent"),
     ("er", "errors_received"),
+)
+# Counters of the counter-behind notice (``mesh.link``), in the minute
+# record's ``link`` piece only when not zero (absent: zero): nearly always
+# zero, they would shorten the journal's span and leave a minute record
+# without room in the smallest segment. Sent, capped, received, jumps,
+# then the notices received and not acted upon, by reason.
+NOTICE = (
+    ("nts", "notices_sent"),
+    ("ntc", "notices_capped"),
+    ("ntr", "notices_received"),
+    ("jmp", "jumps"),
+    ("nta", "notices_ahead"),
+    ("nte", "notices_echo"),
+    ("ntl", "notices_ceiling"),
+    ("ntt", "notices_twin"),
+    ("ntq", "notices_quota"),
+    ("ntm", "notices_malformed"),
 )
 ROUTING = (
     ("loop", "loops"),
@@ -249,6 +271,25 @@ def transitions(prev, cur):
 def failure(dest, port, seq, reason):
     """Return the fields of a ``fail`` event."""
     return {"e": "fail", "dst": dest, "port": port, "seq": seq, "why": reason}
+
+
+def jump(old, new, notifier, x, echo):
+    """Return the fields of a ``jump`` event (``LinkEngine.on_jump``)."""
+    return {"e": "jump", "old": old, "new": new, "src": notifier, "x": x, "echo": echo}
+
+
+def twin(engine, now):
+    """Return the seconds since another board was heard at the engine's own
+    address (``own_heard``: a frame of that address with a counter this
+    board did not send), while within the silence limit, else None.
+
+    The engine's own rule: within that limit it refuses to jump for a
+    notice, another board being alive at its address (``mesh.link``).
+    """
+    heard = engine.own_heard
+    if heard is None or now - heard >= silence_ms(engine.neighbours.period_ms):
+        return None
+    return (now - heard) // 1000
 
 
 def safe(reasons, version, build):
@@ -378,7 +419,8 @@ def minute(stack, now, tap=None):
     ``q`` (transmit queue length), ``dc``
     (ms on air in the duty-cycle window), ``fil`` (frames of the neighbour
     filter), ``drp`` with drop rates ([[source, frames dropped], ...],
-    ``sily.drop``); counter totals ``link`` (`LINK`), ``rt`` (`ROUTING`,
+    ``sily.drop``); counter totals ``link`` (`LINK`, and those of `NOTICE`
+    not zero), ``rt`` (`ROUTING`,
     `DODAG`, `PARENTS`, `REPORTER`, ``nev`` and ``nex`` the neighbour
     table's evictions and expiries), ``radio`` (`RADIO`) with ``noise`` (the
     adapter's noise floor, dBm); ``nb`` (`neighbours`), ``foreign``
@@ -404,7 +446,13 @@ def minute(stack, now, tap=None):
     if stack.drop is not None:
         head["drp"] = stack.drop.minute()
     yield head
-    yield {"link": counters(engine.counters, LINK)}
+    c = engine.counters
+    link = counters(c, LINK)
+    for key, name in NOTICE:
+        value = getattr(c, name)
+        if value:
+            link[key] = value
+    yield {"link": link}
     if routing is not None:
         rt = counters(routing.counters, ROUTING)
         counters(routing.dodag.counters, DODAG, rt)

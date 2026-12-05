@@ -6,8 +6,10 @@ pages rotate by themselves, `PAGE_MS` each, the page shown refreshed every
 ``framebuf``); its first line is the box's identity (``GW`` the gateway,
 ``N`` a node, address, name) and the page number:
 
-1. state: attached or ``DETACHED`` (``float``: attached without the
-   root's ground), preferred parent, rank, battery voltage, operating mode;
+1. state: ``ADDRESS SHARED`` first while another board is heard at the
+   box's own address (``twin_s`` of ``App.status``), attached or
+   ``DETACHED`` (``float``: attached without the root's ground),
+   preferred parent, rank, battery voltage, operating mode;
 2. neighbours, parents first (``*`` the preferred one, ``+`` another
    member of the parent set): address, margin in dB, ETX; as many as fit,
    then how many more;
@@ -130,13 +132,16 @@ def _state(s):
     else:
         attached = "DETACHED"
     rank = s.get("rank")
-    return [
+    lines = [
         attached,
         "parent " + _dash(s.get("parent")),
         "rank " + ("-" if rank is None or rank == RANK_INFINITE else str(rank)),
         "battery " + _volts(s.get("battery")),
         s.get("mode") or "",
     ]
+    if s.get("twin_s") is not None:
+        lines.insert(0, "ADDRESS SHARED")
+    return lines
 
 
 def _neighbours(s):

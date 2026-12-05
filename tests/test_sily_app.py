@@ -18,12 +18,14 @@ import unittest
 from time import sleep_ms, ticks_diff, ticks_us
 
 from test_sily_journal import Clock, MemFs
-from test_sily_stack import FakeHw, peer_frame, probe_frame
+from test_sily_stack import FakeHw, notice_frame, peer_frame, probe_frame
 from test_sily_web import _get, _request, _split
 
 import sily
 from mesh.airtime import time_on_air_us
 from mesh.frame import DEST_OFFSET, ROOT
+from mesh.link import MARGIN
+from mesh.neighbours import silence_ms
 from mesh.ports import NODE_INFO, PRESENCE, TOPOLOGY
 from mesh.reports import FIRST_REPORT, NodeInfo, Presence
 from sily import app, guard, journal, lateness, record, traffic, utc, watchdog
@@ -550,6 +552,67 @@ class Journal(Console):
         self.assertEqual((fail[0]["dst"], fail[0]["port"], fail[0]["seq"]), (0, 20, 7))
         self.assertTrue(rp[0]["t"] < records[-1]["t"])
 
+    def test_frame_counter_jump_journaled(self):
+        # The gateway answers a node's frame (a counter sent since boot);
+        # another node's notice, its baseline above the gateway's next
+        # counter and that counter echoed, makes it jump.
+        hw = FakeHw()
+        key = bytes.fromhex(KEY)
+        seen = {}
+
+        def probe(a):
+            seen["start"] = a.stack.engine.security.counter.peek()
+            a.stack.adapter.on_receive(probe_frame(1, key), -70, 6.5)
+
+        def notify(a):
+            seen["old"] = a.stack.engine.security.counter.peek()
+            seen["x"] = seen["old"] + 5000
+            frame = notice_frame(2, ROOT, seen["x"], seen["start"], key)
+            a.stack.adapter.on_receive(frame, -70, 6.5)
+
+        a, _, records = self._run(hw, 800, (_after(50, probe), _after(400, notify)))
+        self.assertTrue(seen["old"] > seen["start"])  # the reply went on air
+        jumps = [r for r in records if r["k"] == "ev" and r["e"] == "jump"]
+        self.assertEqual(len(jumps), 1, _kinds(records))
+        j = jumps[0]
+        new = seen["x"] + MARGIN + 1
+        self.assertEqual(
+            (j["old"], j["new"], j["src"], j["x"], j["echo"]),
+            (seen["old"], new, 2, seen["x"], seen["start"]),
+        )
+        self.assertEqual(a.stack.engine.counters.jumps, 1)
+        self.assertTrue(a.stack.engine.security.counter.peek() >= new)
+
+    def test_another_board_at_the_own_address(self):
+        # A frame of another board at the gateway's address 0: the status
+        # says so (``twin_s``) within the silence limit, and the journal
+        # once per episode, not once per poll.
+        hw = FakeHw()
+        out = []
+
+        def heard(a):
+            frame = peer_frame(ROOT, 5, b"twin", key=bytes.fromhex(KEY))
+            a.stack.adapter.on_receive(frame, -70, 6.5)
+
+        def aged(a):
+            out.append(a.status())
+            e = a.stack.engine
+            e.own_heard = a.clock.now() - silence_ms(e.neighbours.period_ms)  # one limit ago
+
+        def again(a):
+            out.append(a.status())
+            a.stack.engine.own_heard = a.clock.now()  # heard again: a new episode
+
+        a, _, records = self._run(
+            hw, 500, (_after(50, heard), _after(200, aged), _after(300, again))
+        )
+        self.assertEqual(a.stack.engine.counters.duplicate_address, 1)
+        self.assertEqual(out[0]["twin_s"], 0)
+        self.assertIsNone(out[1]["twin_s"])
+        twins = [r for r in records if r["k"] == "ev" and r["e"] == "twin"]
+        self.assertEqual(len(twins), 2, _kinds(records))
+        self.assertTrue(twins[0]["heard"] <= twins[0]["t"] < twins[1]["heard"] <= twins[1]["t"])
+
     def test_queued_items_written_at_the_stop(self):
         hw = FakeHw()
 
@@ -594,6 +657,7 @@ class Journal(Console):
         self.assertEqual((s["attached"], s["parent"], s["rank"]), (True, None, 0))
         self.assertEqual((s["battery"], s["mode"], s["boot"]), (3950, "configuration", 1))
         self.assertEqual(s["neighbours"], [])
+        self.assertIsNone(s["twin_s"])  # no other board heard at address 0
         self.assertEqual(s["counters"]["journal_lines"], a.journal.lines - 1)  # before stop
         self.assertTrue("tx_frames" in s["counters"])
 

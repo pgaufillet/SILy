@@ -37,6 +37,10 @@ lines of one boot number, in order):
   the meaningful one (the laptop's own clock moves by tens of ms);
 - the time from boot to the first attachment, the parent changes and
   detaches (events of the 1 Hz poll), the failures of own messages;
+- the frame counter's jumps (``ev jump``, on a counter-behind notice):
+  when, from and to which counter, the notifier, its baseline and the
+  echoed counter; the episodes of another board heard at the box's own
+  address (``ev twin``), in capitals: two boards share the address;
 - the DODAG versions held and the root sequence (``ver``, ``seq`` of the
   minute records; those without a sequence left out: a gateway listening
   at boot reports version 0 before its first): the versions in turn (a
@@ -154,6 +158,12 @@ def summarise(run, previous=None):
     s["parent_changes"] = len([r for r in run if _event(r, "parent")])
     s["detaches"] = len([r for r in run if _event(r, "detach")])
     s["failures"] = len([r for r in run if _event(r, "fail")])
+    s["jumps"] = [
+        ((r["t"] - t0) / 1000, r.get("old"), r.get("new"), r.get("src"), r.get("x"), r.get("echo"))
+        for r in run
+        if _event(r, "jump")
+    ]
+    s["twins"] = [(r["t"] - t0) / 1000 for r in run if _event(r, "twin")]
     minutes = [r for r in run if r["k"] == "min"]
     s["minutes"] = len(minutes)
     s["dodag"] = dodag(minutes)
@@ -589,6 +599,16 @@ def report(s):
             s["failures"],
         )
     )
+    for j in s["jumps"]:
+        lines.append(
+            "  frame counter jump at %s: %s to %s (notice of %s, its baseline %s, echo %s)"
+            % ((_duration(j[0]),) + j[1:])
+        )
+    if s["twins"]:
+        lines.append(
+            "  ANOTHER BOARD AT THIS ADDRESS heard: %d episodes, at %s"
+            % (len(s["twins"]), ", ".join(_duration(t) for t in s["twins"]))
+        )
     if s["dodag"] is not None:
         versions, first, last, longest = s["dodag"]
         lines.append(
