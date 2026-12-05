@@ -189,6 +189,8 @@ function alarms(V, prev) {
   const low = (k, v, lim, h) => v != null && v < lim + (on(k) ? h : 0);
   const me = V.gw ? 0 : null;
   if (!V.gw && !b.attached) add("det", 2, me, "this box detached", "", 1);
+  if (b.twin_s != null) add("twin", 2, me, (V.gw ? "gateway" : "this box") + " address " + b.address + " shared",
+    "with another board, heard " + ago(b.twin_s) + " ago");
   if (s.duty != null && s.duty > DUTY_MAX - (on("duty") ? DUTY_HYST : 0))
     add("duty", V.gw ? 2 : 1, me, (V.gw ? "gateway" : "this box") + " duty cycle", pct(s.duty, 1) + " of budget");
   if (low("bat", b.battery, BATTERY_MV, BATTERY_HYST)) add("bat", 1, me, (V.gw ? "gateway" : "this box") + " battery", volts(b.battery));

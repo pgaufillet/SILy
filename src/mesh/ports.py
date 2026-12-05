@@ -18,6 +18,7 @@ TRACEROUTE = 7
 MANAGEMENT = 8
 DODAG_INFO = 9
 CLASS2_CONTROL = 10
+COUNTER_NOTICE = 11  # counter-behind notice (§14, `mesh.link`), link-local
 APP_HIGH = 16  # first application port at high priority
 APP_LOW = 128  # first application port at low priority
 
@@ -26,8 +27,8 @@ PRIORITY_REPAIR = 1  # repair and reliability, high-priority applications
 PRIORITY_PERIODIC = 2  # presence, periodic advertisements, root beacon
 PRIORITY_LOW = 3  # topology, node information, diagnostics, low-priority applications
 
-# Mesh ports 0..10 -> priority; 0 = reserved (port 9 handled apart).
-_MESH_PRIORITY = b"\x00\x02\x03\x01\x01\x03\x03\x03\x03\x00\x01"
+# Mesh ports 0..11 -> priority; 0 = reserved (port 9 handled apart).
+_MESH_PRIORITY = b"\x00\x02\x03\x01\x01\x03\x03\x03\x03\x00\x01\x01"
 
 
 def priority(port, trickle_reset=False):
@@ -35,7 +36,7 @@ def priority(port, trickle_reset=False):
 
     trickle_reset: port 9 only, True for an advertisement, solicitation or
     poisoning sent after a Trickle reset, False for a periodic advertisement
-    or the root beacon. Reserved ports (0, 11–15) and values outside 0–255
+    or the root beacon. Reserved ports (0, 12–15) and values outside 0–255
     raise ValueError: such messages are never sent nor forwarded.
     """
     if port >= APP_LOW:

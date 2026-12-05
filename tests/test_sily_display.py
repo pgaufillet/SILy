@@ -145,6 +145,11 @@ class Pages(unittest.TestCase):
         lines = display.page(node_status(attached=True, parent=1, rank=384, grounded=False), 0)
         self.assertEqual(lines[1:4], ["attached (float)", "parent 1", "rank 384"])
 
+    def test_another_board_at_the_own_address(self):
+        lines = display.page(gateway_status(twin_s=12), 0)
+        self.assertEqual(lines[1:3], ["ADDRESS SHARED", "attached"])
+        self.assertEqual(display.page(gateway_status(twin_s=None), 0)[1], "attached")
+
     def test_neighbours(self):
         self.assertEqual(
             display.page(gateway_status(), 1)[1:5],

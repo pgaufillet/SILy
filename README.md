@@ -464,10 +464,14 @@ a node, 10 h of a gateway with four nodes at SF7). Each boot writes a
 the copy it sends, `build` null on a board it never deployed), then every
 `journal.minute_s` (60 s) a `min` record: state (attached, parent, rank,
 parent set, grounded, DODAG version and root sequence), battery, heap,
-queue, duty cycle, about 60 counter totals, the neighbours (margin, ETX,
+queue, duty cycle, about 60 counter totals (those of the counter-behind
+notice only when not zero), the neighbours (margin, ETX,
 d_in, age; frames, RSSI and SNR measured per source), the journal's own
 longest write and sync; `ev` lines for the state changes seen by a poll
-once a second and for failed messages; on the gateway, the presence
+once a second, for failed messages, for the frame counter's jumps on a
+counter-behind notice (`jump`: old and new counter, notifier, its
+baseline, the echoed counter) and at the start of each episode of another
+board heard at the box's own address (`twin`); on the gateway, the presence
 (with each box's battery and mode, carried in its presence extension),
 topology and node information reports received; `stop` or `fatal` (with
 the traceback) at the end. On the gateway, the `min` record also carries
@@ -515,7 +519,8 @@ into `OUT/journal`, resets the board and prints a summary per boot
 (`tools/journal_summary.py`: build, span and end, clock (the UTC of the
 first line, the `clock` lines, the largest departure between consecutive
 anchors), the laptop's anchor and the rate of `t` against it, attach
-time, parent changes,
+time, parent changes, frame counter jumps, another board heard at the
+box's address,
 DODAG versions and root sequence,
 margins per link, frames dropped on purpose, counters, battery, write and
 sync stalls; display, access point and web server; reply turnaround; loop
@@ -668,7 +673,9 @@ the run.
 The OLED display (`src/sily/display.py`), seen through the box's window,
 shows four pages of `App.status()` in turn, 5 s each, refreshed every
 second, each headed by the box (`GW0 base`, `N3 box3`) and the page
-number: state (attached, parent, rank, battery, operating mode);
+number: state (`ADDRESS SHARED` first while another board is heard at
+the box's address, as the page's alarm below; attached, parent, rank,
+battery, operating mode);
 neighbours (address, margin in dB, ETX; `*` the preferred parent, `+`
 another member of the parent set; parents first, as many as fit); test
 traffic (on the gateway, per node, delivery % and median latency above the
@@ -711,16 +718,21 @@ neighbours (margin, ETX, d_in, age, then the last margin, RSSI and SNR,
 hidden on a phone; parents first); its test traffic, the gateway's reply
 turnaround of the last minute and the web server's counters. A node's
 banner gives its attachment, parent, battery, duty cycle and queue, and
-its alarms (detached, battery, duty cycle). The gateway's banner gives the
-nodes ok, late (no presence for 2.5 presence periods, judged by the
-gateway, `sily.nodes`), silent (4.5 periods) and unreachable (their
+its alarms (detached, address shared, battery, duty cycle). The
+gateway's banner gives the nodes ok, late (no presence for 2.5 presence
+periods, judged by the gateway, `sily.nodes`), silent (4.5 periods) and unreachable (their
 parent chain does not reach the gateway: no hops); the recent delivery of
 the test traffic (the received and expected counts' increase between the
 answers of the last 5 minutes, beside the total); the weakest uplink
 margin (a node's topology entry for its preferred parent and, below the
 gateway, the gateway's own reading of the node: the lower one); the lowest
 battery and the gateway's duty cycle; then the alarms, the red ones
-first: a node silent or unreachable; report flags D (duty cycle above
+first: the gateway's address shared (another board heard at it, a
+frame with a counter the gateway did not send, within the silence limit,
+2.5 presence periods: as long as the link engine refuses a jump for a
+counter-behind notice; a spare gateway left powered at address 0 draws
+the nodes' messages; on a node, the same alarm for its own address);
+a node silent or unreachable; report flags D (duty cycle above
 80 %), Q (queue overflow), R (rank errors), A (address conflict, red), K
 (authentication failures, red); a node's uplink margin, recent delivery or
 battery below its threshold (silent nodes left out: their figures are

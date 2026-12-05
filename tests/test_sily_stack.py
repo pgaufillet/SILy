@@ -16,9 +16,9 @@ from test_sily_radio import FakeAdapter
 
 import sily
 from mesh import profile as profiles
-from mesh.frame import FIRST_HOP, ROOT, UPWARD, Message
+from mesh.frame import FIRST_HOP, LINK_LOCAL, ROOT, UPWARD, Message
 from mesh.link import destination, open_link
-from mesh.ports import PRESENCE
+from mesh.ports import COUNTER_NOTICE, PRESENCE
 from mesh.radio import CHANNEL, RX, SENSE, TX_DONE, Radio
 from mesh.reports import Presence, decode_node_info, encode_presence
 from sily import utc
@@ -414,6 +414,15 @@ def peer_frame(source, dest, payload, key=KEY, port=PORT, cls=0):
     """Return a frame sealed by another board's engine: payload on port to dest."""
     peer = _peer(source, key)
     peer.submit(port, cls, dest, payload)
+    return _first_frame(peer)
+
+
+def notice_frame(source, dest, x, echo, key=KEY):
+    """Return a frame of source carrying a counter-behind notice to dest
+    (``mesh.link``): the baseline x, then the echoed counter."""
+    peer = _peer(source, key)
+    payload = x.to_bytes(3, "little") + echo.to_bytes(3, "little")
+    peer.send(Message(LINK_LOCAL, 0, COUNTER_NOTICE, payload), dest)
     return _first_frame(peer)
 
 

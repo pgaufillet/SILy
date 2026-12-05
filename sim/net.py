@@ -19,6 +19,7 @@ runs; `sim.invariants.Checker` adds violations and scenario events), e.g.
 
 from mesh import profile as profiles
 from mesh.airtime import time_on_air_ms
+from mesh.counter import RECORD_KEY
 from mesh.link import open_link
 from mesh.radio import RX
 from sim.medium import Medium
@@ -113,12 +114,16 @@ class Network:
         self._labels += 1
         return self._labels
 
-    def add(self, name, address=None, key=None, next_hop=None, reroute=None, routing=None):
+    def add(
+        self, name, address=None, key=None, next_hop=None, reroute=None, routing=None, start=None
+    ):
         """Add a board on medium port name; mesh address defaults to name.
 
         next_hop, reroute: routing functions of its engines (`mesh.link.LinkEngine`);
         routing: function(engine) -> routing component plugged into each
-        engine built (``board.routing``), e.g. a `mesh.dodag.Dodag`.
+        engine built (``board.routing``), e.g. a `mesh.dodag.Dodag`. start:
+        the first frame counter of its first boot (its counter record set
+        before; None: no record, a random start, `mesh.counter`).
         """
         board = Board(
             self,
@@ -129,6 +134,7 @@ class Network:
             self._label(),
             reroute,
             routing,
+            start,
         )
         self.boards[name] = board
         return board
@@ -174,7 +180,9 @@ class Board:
     across reboots; ``boots`` counts the engines built.
     """
 
-    def __init__(self, net, name, address, key, next_hop, label, reroute=None, routing=None):
+    def __init__(
+        self, net, name, address, key, next_hop, label, reroute=None, routing=None, start=None
+    ):
         self.net = net
         self.name = name
         self.address = address
@@ -184,6 +192,9 @@ class Board:
         self.make_routing = routing
         self.routing = None
         self.platform = FakePlatform(net.rng.derive(label))
+        if start is not None:
+            self.platform.storage.set(RECORD_KEY, start.to_bytes(4, "little"))
+            self.platform.storage.commit()
         self.port = net.medium.attach(name)
         self.inbox = []
         self.failures = []

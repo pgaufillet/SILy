@@ -442,7 +442,8 @@ class Counters(unittest.TestCase):
             "tt": {"n": 1, "ok": 1, "ref": [], "fail": []},
         }
         m2 = {
-            "link": {"tf": 7, "rf": 5, "sen": 8, "bsy": 1},
+            # A counter-behind notice counter, absent until not zero.
+            "link": {"tf": 7, "rf": 5, "sen": 8, "bsy": 1, "jmp": 1},
             "rt": {"nev": 1, "sw": 1, "adv": 2},
             "radio": {"hdr": 1, "tx": 7, "err": None},
             "tt": {"n": 4, "ok": 2, "ref": [[-3, 2]], "fail": [[3, 1], [4, 2]]},
@@ -496,6 +497,7 @@ class Counters(unittest.TestCase):
                         "tx_frames": 4,
                         "senses": 5,
                         "busy": 1,
+                        "jumps": 1,
                         "switches": 1,
                         "radio_tx": 4,
                         "test_submitted": 3,

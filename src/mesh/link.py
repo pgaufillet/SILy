@@ -78,10 +78,12 @@ channel reads busy. The root's other acknowledgements are batched as before.
 
 **Receive path** (§14 reception order): steps 1–3 by `Security.receive`
 (length and version, authentication, replay; failures counted, per sender
-for authentication and replay). Step 4: duplicate address (link source equal
-to the own address: counted, flag set, frame dropped), `heard` (records
-the frame in the neighbour table ``neighbours``, `mesh.neighbours`: link
-estimation, §9; every frame counts, overheard ones included), message
+for authentication and replay; a replay goes to the counter-behind notice,
+below). Step 4: duplicate address (link source equal to the own address:
+counted, flag set, ``own_heard`` when this board did not send its counter,
+frame dropped), `heard` (records the frame in the neighbour table
+``neighbours``, `mesh.neighbours`: link estimation, §9; every frame counts,
+overheard ones included), message
 decoding (a malformed body drops the whole frame), `decoded` (every
 decoded frame, overheard ones included: routing reads the root sequence,
 §9), then the link destination: own address or `BROADCAST` processes the
@@ -99,6 +101,40 @@ root also acknowledges a frame carrying a node's own presence (mode 6) that
 needs no other acknowledgement, with a lazy entry (its next acknowledgement
 frame or beacon, `Reliable.acknowledge`): the presence probe of the root
 child's link (§9).
+
+**Counter-behind notice** (§14, port 11). A board that takes an address
+another board used, with a lower frame counter, is rejected as a replay by
+every neighbour that heard the previous holder. A receiver rejecting a
+frame of another address as a replay sends its link source a notice:
+class 0, link-local, link destination the source, priority 1, normal
+admission; payload X, the receiver's baseline for the source
+(`ReplayTable.highest`), then E, the echo: the lowest counter rejected from
+the source since the last notice to it went on air (3 B each,
+little-endian; a longer payload is reserved, its first 6 B are read). Per
+source a backoff (`NOTIFIED` sources, least recently used evicted): the
+first rejection notifies at once, the next notices wait one presence
+period, doubling up to `GAP_MAX` periods; the gap goes back to one period
+only after `QUIET` presence periods without a rejection from the source (a
+new episode). An accepted frame of the source drops a notice still queued
+to it and restarts the echo, but keeps the backoff: a live twin (two
+boards at one address), whose leading board's frames are accepted, gets
+one notice per `GAP_MAX` periods. At most `NOTICES_PER_PERIOD` notice per
+presence period in all: an outsider replaying recorded frames of many
+sources gains no more airtime. No notice to the own address (a twin's
+frames come back as replays).
+
+A board receiving a notice addressed to it, in an accepted frame or in one
+rejected as a replay (a notice only raises a counter; two boards behind at
+each other would otherwise reject each other's notices for ever; nothing
+else of a rejected frame is used), raises its next counter to X + `MARGIN`
++ 1 (`FrameCounter.raise_to`: recorded before use) if its next counter is
+not above X, it sent E since boot (a recorded notice replayed to a later
+board at the address is ignored), the target is within
+`mesh.counter.CEILING`, it did not hear its own address within the silence
+limit (``own_heard``: a frame of its address accepted with a counter it did
+not send since boot, another board alive there) and it jumped fewer than
+`JUMPS` times since boot. A jump is reported to the `on_jump` callback;
+counters ``notices_*`` and ``jumps``.
 
 **Extension points** (minimal defaults, overridden or replaced by the later
 steps): `heard` (neighbour table), `decoded` (every decoded frame, before
@@ -123,14 +159,14 @@ takes effect at the next step; the runner steps the core (``step(now,
 None)``) after such a call (host: `sim.node.Node.wake`).
 
 Bounded memory: buffers, counters and tables are allocated at construction
-(per-address counters: `SENDERS` entries); queued messages are bounded by
-the transmit queue.
+(per-address counters: `SENDERS` entries; notice backoff: `NOTIFIED`
+entries); queued messages are bounded by the transmit queue.
 """
 
 from mesh import frame
 from mesh.airtime import time_on_air_ms
 from mesh.core import Core
-from mesh.counter import FrameCounter
+from mesh.counter import CEILING, FrameCounter
 from mesh.dutycycle import DutyCycle
 from mesh.dutycycle import retained_size as dutycycle_size
 from mesh.frame import (
@@ -150,7 +186,15 @@ from mesh.frame import (
 )
 from mesh.neighbours import NeighbourTable, silence_ms
 from mesh.platform import randbelow, retained_layout
-from mesh.ports import ACK, APP_HIGH, ERROR, PRESENCE, PRIORITY_LOW, PRIORITY_PERIODIC
+from mesh.ports import (
+    ACK,
+    APP_HIGH,
+    COUNTER_NOTICE,
+    ERROR,
+    PRESENCE,
+    PRIORITY_LOW,
+    PRIORITY_PERIODIC,
+)
 from mesh.ports import priority as port_priority
 from mesh.radio import CHANNEL, RX, RX_ERROR, SENSE_ACTION, TX, TX_DONE
 from mesh.reliable import ACK_BATCH, ACK_ENTRY, Reliable, identity
@@ -175,6 +219,24 @@ REPLY_SLOTS = 2
 
 MAX_PAYLOAD = 200  # announced maximum application payload (MP6)
 SENDERS = 32  # entries of the per-address counters
+
+# Counter-behind notice (§14, port 11; module docstring).
+MARGIN = 65536  # a jump goes to the notifier's baseline + MARGIN + 1
+JUMPS = 3  # jumps per boot
+NOTIFIED = 8  # sources in the notifier's backoff table
+GAP_MAX = 8  # backoff between notices to one source: 1, 2, 4, then 8 presence periods
+QUIET = 8  # presence periods without a rejection from a source: its gap back to 1 (>= GAP_MAX)
+NOTICES_PER_PERIOD = 1  # notices of a board per presence period, all sources together
+NOTICE_SIZE = 6  # payload read: baseline X, then echo E (3 B each, little-endian)
+# Backoff table entry fields (a list per source).
+_SOURCE = 0
+_ALLOWED = 1  # no new notice to the source before this time (ms)
+_GAP = 2  # next backoff, in presence periods
+_LOW = 3  # lowest counter rejected from the source since its last notice went on air
+# (or since its last accepted frame), None if none
+_MSG = 4  # the notice queued to the source (its Message), None if none
+_SLOT = 5  # its queue entry
+_SEEN = 6  # time of the last rejection from the source (ms)
 
 # Submission refusals (negative) and local failure reasons (MP5). Failures
 # reported by the network (port 4, §11) will use its positive reasons.
@@ -274,6 +336,24 @@ class Counters:
         self.errors_dropped = 0
         self.errors_misrouted = 0
         self.errors_malformed = 0
+        # Counter-behind notice (§14, port 11).
+        self.notices_sent = 0  # queued to the source of a frame rejected as a replay
+        self.notices_capped = 0  # not queued: NOTICES_PER_PERIOD reached
+        self.notices_received = 0  # addressed to this board, in accepted or replayed frames
+        self.jumps = 0  # frame counter raised on a notice
+        # Notices received and not acted upon, by reason: the next counter
+        # already above the notifier's baseline; the echoed counter not sent
+        # by this board since boot; the jump above the counter's ceiling;
+        # another board heard at the own address within the silence limit;
+        # JUMPS jumps done since boot; a payload shorter than NOTICE_SIZE, or
+        # a port 11 message other than a link-local one in a frame to this
+        # board.
+        self.notices_ahead = 0
+        self.notices_echo = 0
+        self.notices_ceiling = 0
+        self.notices_twin = 0
+        self.notices_quota = 0
+        self.notices_malformed = 0
 
 
 class SenderCounters:
@@ -427,6 +507,17 @@ class LinkEngine(Core):
         self._reply_end = None  # no medium access before (a reply window, §8)
         self._reply = None  # root: the immediate reply pending (its Message), sent first (`send`)
         self._reply_until = None  # end of its one-slot waits, from its first busy sense
+        # Counter-behind notice (§14): backoff table of the notifier (entries
+        # `_SOURCE`..., least recently used first), times of its last notices
+        # (at most NOTICES_PER_PERIOD), jump callback.
+        self._notified = []
+        self._notice_times = []
+        self._jump = None
+        # Last frame of the own address accepted with a counter this board
+        # did not send since boot: another board at this address (no jump
+        # within the silence limit; the application may alert on it).
+        self.own_heard = None
+        self._handlers[COUNTER_NOTICE] = self._on_notice
         self._reliable()
 
     def _reliable(self):
@@ -438,6 +529,8 @@ class LinkEngine(Core):
         """Replace the transmit queue (tests: another size); class 1 state restarts."""
         self.queue = queue
         self._reply = None  # a message of the old queue
+        for e in self._notified:
+            e[_MSG] = None  # notices of the old queue
         self._reliable()
 
     def toa_ms(self, length):
@@ -459,7 +552,7 @@ class LinkEngine(Core):
         self._handlers[port] = handler
 
     def bind_mesh(self, port, handler):
-        """Register the handler of a mesh port (1–10); reserved ports raise."""
+        """Register the handler of a mesh port (1–11); reserved ports raise."""
         if type(port) is not int or port >= APP_HIGH:
             raise ValueError("not a mesh port")
         port_priority(port)  # ValueError for reserved ports
@@ -468,6 +561,15 @@ class LinkEngine(Core):
     def on_failure(self, callback):
         """Register callback(dest, port, seq, reason) for failures after submission."""
         self._failure = callback
+
+    def on_jump(self, callback):
+        """Register callback(old, new, notifier, x, echo) for frame counter jumps.
+
+        Called inside the step, once the new counter is recorded: old and
+        new next counters, the notifier's address, its baseline x and the
+        echoed counter of the notice (module docstring). None unregisters.
+        """
+        self._jump = callback
 
     def fail(self, msg, reason):
         """Report the failure of an own message to the application (MP5)."""
@@ -928,6 +1030,8 @@ class LinkEngine(Core):
             elif reason == REPLAY:
                 c.rx_replay += 1
                 self.senders.add(h.source, REPLAYS)
+                if h.source != self.address:  # the own address: goes no further (step 4)
+                    self._replayed(buf, n, h, now)
             elif reason == frame.VERSION:
                 c.rx_version += 1
             else:
@@ -939,7 +1043,11 @@ class LinkEngine(Core):
         if h.source == self.address:
             c.duplicate_address += 1
             self.address_conflict = True
+            if not self.security.counter.sent_since_boot(h.counter):
+                self.own_heard = now  # not a replay of its own frame: another board
             return
+        if self._notified:
+            self._forget(h.source)
         entry = self.heard(h, rssi, snr, now)
         # Key switch on a frame under the next key (§14 key change) goes here.
         try:
@@ -1053,6 +1161,159 @@ class LinkEngine(Core):
         self.counters.delivered += 1
         handler(origin, m, h)
         return DELIVERED
+
+    # --- Counter-behind notice (§14) ----------------------------------------
+
+    def _replayed(self, buf, n, h, now):
+        # A frame of another board's address rejected as a replay (its tag
+        # verified, its messages decrypted in buf: `Security.receive`). The
+        # notifier's side, then the notices the frame carries for this
+        # board: acted upon even in a rejected frame, since a notice only
+        # raises a counter (two boards behind at each other would otherwise
+        # reject each other's notices for ever). Nothing else of the frame
+        # is used: no link estimation, no other message.
+        self._notify(h.source, h.counter, now)
+        if h.dest != self.address:
+            return
+        try:
+            messages = frame.decode_messages(buf, frame.HEADER_SIZE, n - frame.TAG_SIZE)
+        except FormatError:
+            return
+        for m in messages:
+            if m.port == COUNTER_NOTICE:
+                self._notice(h, m, now)
+
+    def _entry(self, source):
+        # The backoff table entry of source, or None.
+        for e in self._notified:
+            if e[_SOURCE] == source:
+                return e
+        return None
+
+    def _notify(self, source, counter, now):
+        # A frame of source with counter rejected as a replay: a notice to
+        # source, unless one waits in the queue (its echo lowered then), or
+        # within the backoff of the previous one, or beyond the cap.
+        table = self._notified
+        period = self.neighbours.period_ms
+        e = self._entry(source)
+        if e is None:
+            if len(table) >= NOTIFIED:
+                self._drop_notice(table.pop(0))  # least recently used
+            e = [source, now, 1, counter, None, 0, now]  # the first rejection notifies at once
+        else:
+            table.remove(e)
+            if now - e[_SEEN] >= QUIET * period:
+                # A new episode; its backoff already passed (QUIET >= GAP_MAX).
+                e[_GAP] = 1
+            e[_SEEN] = now
+            msg = e[_MSG]
+            if msg is not None and not self.queue.holds(e[_SLOT], msg):
+                # The previous notice went on air: the echo starts again.
+                e[_MSG] = None
+                e[_LOW] = counter
+            elif e[_LOW] is None or counter < e[_LOW]:
+                e[_LOW] = counter
+        table.append(e)
+        msg = e[_MSG]
+        if msg is not None:
+            # Still queued: it goes on air with the lowest echo (the frame
+            # is encoded at transmission, from this payload).
+            _put24(msg.payload, 3, e[_LOW])
+            return
+        if now < e[_ALLOWED]:
+            return
+        times = self._notice_times
+        if len(times) >= NOTICES_PER_PERIOD and now - times[0] < period:
+            self.counters.notices_capped += 1
+            return
+        gap = e[_GAP]
+        e[_ALLOWED] = now + gap * period
+        if gap < GAP_MAX:
+            e[_GAP] = gap * 2
+        # X read now is X on air: the baseline for source rises only on an
+        # accepted frame of source, which drops the queued notice (`_forget`).
+        payload = bytearray(NOTICE_SIZE)
+        _put24(payload, 0, self.security.replay.highest(source))
+        _put24(payload, 3, e[_LOW])
+        msg = Message(LINK_LOCAL, 0, COUNTER_NOTICE, payload)
+        if accepted(self.send(msg, source)):
+            e[_MSG] = msg
+            e[_SLOT] = self.queue.slot
+            self.counters.notices_sent += 1
+            times.append(now)
+            if len(times) > NOTICES_PER_PERIOD:
+                times.pop(0)
+
+    def _forget(self, source):
+        # An accepted frame of source: its queued notice goes (its baseline
+        # just rose) and its echo starts again; its backoff stays (a live
+        # twin's leading board would otherwise reopen it at each frame).
+        e = self._entry(source)
+        if e is not None:
+            self._drop_notice(e)
+            e[_MSG] = None
+            e[_LOW] = None
+
+    def _drop_notice(self, e):
+        msg = e[_MSG]
+        if msg is None:
+            return
+        self.queue.remove(e[_SLOT], msg)
+        # Packed in the frame being sensed, it still goes on air: with the
+        # baseline of that instant.
+        x = self.security.replay.highest(e[_SOURCE])
+        if x is not None:
+            _put24(msg.payload, 0, x)
+
+    def _on_notice(self, origin, msg, header):
+        # Port 11 handler: a notice in an accepted frame.
+        self._notice(header, msg, self.now)
+
+    def _notice(self, h, m, now):
+        # A port 11 message of link source h.source for this board: jump
+        # above the notifier's baseline X, or a refusal counted.
+        c = self.counters
+        c.notices_received += 1
+        payload = m.payload
+        if m.mode != LINK_LOCAL or h.dest != self.address or len(payload) < NOTICE_SIZE:
+            c.notices_malformed += 1  # a longer payload: its first NOTICE_SIZE bytes
+            return
+        x = _get24(payload, 0)
+        echo = _get24(payload, 3)
+        counter = self.security.counter
+        old = counter.peek()
+        if old is None or old > x:
+            c.notices_ahead += 1
+            return
+        if not counter.sent_since_boot(echo):
+            c.notices_echo += 1  # a recorded notice replayed, or one for another board
+            return
+        new = x + MARGIN + 1
+        if new > CEILING:
+            c.notices_ceiling += 1
+            return
+        heard = self.own_heard
+        if heard is not None and now - heard < silence_ms(self.neighbours.period_ms):
+            c.notices_twin += 1
+            return
+        if counter.jumps >= JUMPS:
+            c.notices_quota += 1
+            return
+        counter.raise_to(new)
+        c.jumps += 1
+        if self._jump is not None:
+            self._jump(old, new, h.source, x, echo)
+
+
+def _put24(buf, at, value):
+    buf[at] = value & 0xFF
+    buf[at + 1] = (value >> 8) & 0xFF
+    buf[at + 2] = value >> 16
+
+
+def _get24(buf, at):
+    return buf[at] | buf[at + 1] << 8 | buf[at + 2] << 16
 
 
 def open_link(

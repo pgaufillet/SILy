@@ -135,7 +135,8 @@ tests of the pure logic (frame coding, CCM vectors, route computation,
 parent and rank, Trickle, class 2 receiver, replay table, duty-cycle
 accounting) with injected clock and storage; (2) host multi-node scenarios
 on a scripted medium (relay reboot with a queued message, replay after a
-power loss, loop during repair, flooding node, partition and return);
+power loss, replacement board at a used address, loop during repair,
+flooding node, partition and return);
 (3) real boards, multi-hop on one bench through the neighbour filter, for
 every radio measurement. There is no radio propagation model: real boards
 give the radio behaviour, the host covers scale, reproducible fault
@@ -165,19 +166,19 @@ measurement recorded).
 | MP11 | Loop freedom, or loops detected and broken immediately (rank / feasibility condition, data-path validation, hop limit); *immediately* = negligible against the system's time step, the presence period | designed | §9: RPL rank rule, rank following within L + 56, poisoning before rejoin, Babel's feasibility condition with a root sequence (L kept across a detach), data-path validation with duplicate cache; no hop limit needed. No loop in the cases checked (TLA+ `DODAG`, `Seq = "babel"`: line, star, star2 and diamond graphs, a dead relay, up to 1–3 losses in any pattern, one root sequence increment, fixed link costs; a diamond run with 2 losses stopped incomplete), the argument holding whatever was lost; without the root sequence, none with at most one consecutive loss per link, and beyond, a loop ended by a parent switch or at the L + 56 bound: about 1 s with traffic, at most about 7 Imin idle (0.4–0.7 presence period at SF7–12), without loss of class 1/2 messages (custody): negligible against the presence period, hence accepted |
 | MP12 | Stability: hysteresis, no route flapping; link quality (margin, delivery ratio) preferred over hop count; asymmetric links detected | designed | §9: ETX over 16-frame windows, margin eligibility with 3/6 dB hysteresis, ETX ≤ 4 eligibility (waived, for reachability alone, only on the link to the root and the last candidate's), parent switch threshold, rank hysteresis; asymmetric links flagged by the root |
 | MP13 | Bounded resources: sized tables (default 64 nodes, depth 8), bounded queues and buffers, documented degradation beyond | designed | §12 (resource table and degradation), §9 (neighbour table), §10 (graph, depth) |
-| MP14 | Reboot tolerance: a rebooted node or root rejoins without operator action; no persistent state required except security counters and the duty-cycle window (§6) | designed | §9: a node solicits at boot and rejoins; the root sends nothing until it hears a frame, then issues the version after that frame's, and after a newer one heard within 4 presence periods (no persistent routing state): its subtree adopts it, attached or detached (host simulator: root restarted on a line within and beyond its children's silence limit, every node attached, grounded and delivering class 1 again within 2 and 6 presence periods); persistent state limited to the frame counter and class 2 sequences in NVS, replay table and duty-cycle window in RTC memory (§6, §14) |
+| MP14 | Reboot tolerance: a rebooted node or root rejoins without operator action; no persistent state required except security counters and the duty-cycle window (§6) | designed | §9: a node solicits at boot and rejoins; the root sends nothing until it hears a frame, then issues the version after that frame's, and after a newer one heard within 4 presence periods (no persistent routing state): its subtree adopts it, attached or detached (host simulator: root restarted on a line within and beyond its children's silence limit, every node attached, grounded and delivering class 1 again within 2 and 6 presence periods); a board replacing another at its address (a replacement root) is accepted by neighbours that heard the previous one, without power-cycling them, after a counter-behind notice and a counter jump (§14; host scenario: one of each); persistent state limited to the frame counter and class 2 sequences in NVS (the counter also written at a jump), replay table and duty-cycle window in RTC memory (§6, §14) |
 | MP15 | Partition tolerance: an isolated node stays audible, is reported as soon as a neighbour hears it and rejoins automatically; class 1 holds messages during repair; no long-term store-and-forward (application journals do that) | designed | §9: a node without route solicits once per presence period and appears in its neighbours' topology reports; §12: class 1 and 2 held 2 presence periods from the loss of route or grounding, not renewed at a hand-over |
 | MP16 | Coexistence: several networks on one channel (network identity / key); foreign LoRa traffic filtered (private sync word) | designed | §14: private sync word filters LoRaWAN; other networks fail authentication, counted and reported; two networks in range tolerated, not supported (shared capacity) |
-| MP17 | Security: only authenticated nodes inject traffic or routing information; replay protection; limits of a network-wide shared key documented | designed | §14: AES-128-CCM on every frame (4-byte tag), nonce from address and lifelong frame counter, replay table, PBKDF2 key derivation, staged key switch, next key wrapped under the current key for distribution by the application; threat model and limits of the shared key |
+| MP17 | Security: only authenticated nodes inject traffic or routing information; replay protection; limits of a network-wide shared key documented | designed | §14: AES-128-CCM on every frame (4-byte tag), nonce from address and lifelong frame counter, replay table, counter-behind notice resynchronising a board that takes a used address (TLA+ `CounterNotice`: no storm without a live twin, counters grounded in genuine history, nonce repeats limited to the stated residuals), PBKDF2 key derivation, staged key switch, next key wrapped under the current key for distribution by the application; threat model and limits of the shared key |
 | MP27 | Regulatory compliance by construction: channels, bandwidth, power, duty cycle, maximum transmission time and mandatory listen-before-talk come from a **regional profile** (data, not code) selected by configuration; radio settings outside the profile are refused; the mesh enforces the profile's access rules whatever the applications do | designed | §4: profile table, configuration validated against it, custom profile flagged as the operator's responsibility; §6 duty cycle, §8 listen-before-talk where mandatory, §9 profile identifier checked between nodes |
 | **Supervision** ||||
 | MP18 | Local observability on every node: neighbours (margin, delivery ratio, age), routes, parent, queues, duty-cycle use, counters (TX, RX, drops by cause, authentication failures, backoffs), route-change log with causes | designed | §13: neighbours, routing state, queues, duty cycle, counters by cause, route-change log |
 | MP19 | Remote supervision: presence and topology reports to the root (a mesh function; they feed the application's mesh map); remote query of a node's mesh state | designed | §13: presence and topology reports, root alarms (subtree silent), management query (port 8) |
 | MP20 | Diagnostics: ping (round trip, hop count), traceroute (path with per-link quality) | designed | §13: echo (port 6) with hop counts, traceroute (port 7) with per-link margin and cost |
 | MP21 | Explainable behaviour: documented parameters derived from SF, adjustable at run time (e.g. longer periods in SILy *retrieval*); the reason for a parent choice can be shown | designed | §9: Imin, timeouts derived from SF, parameters disseminated with the DODAG version; §13: reason for the preferred parent, route-change causes |
-| MP22 | Misconfiguration detection: wrong key seen by neighbours as "unknown sender, authentication failed"; duplicate address and duplicate root detected and reported. A wrong SF cannot be detected over radio (check by WiFi or display) | designed | §13: authentication failures per sender, address conflict flag, second root, foreign profile, unknown version; wrong SF undetectable (§5) |
+| MP22 | Misconfiguration detection: wrong key seen by neighbours as "unknown sender, authentication failed"; duplicate address and duplicate root detected and reported. A wrong SF cannot be detected over radio (check by WiFi or display) | designed | §13: authentication failures per sender, address conflict flag, own-address evidence (another board alive at the address), second root, foreign profile, unknown version; counter-behind notices and jumps counted (§14); wrong SF undetectable (§5) |
 | **Engineering** ||||
-| MP23 | Host-testable: protocol logic runs on the MicroPython unix port; multi-node scenarios on a scripted medium (loss, asymmetry, partition, reboot); no radio propagation model (radio behaviour is measured on real boards) | designed | §1: radio and platform interfaces, neighbour filter for multi-hop on real boards, test levels; §10: route computation a pure function of the root's graph; §14: replay after a power loss as a host scenario |
+| MP23 | Host-testable: protocol logic runs on the MicroPython unix port; multi-node scenarios on a scripted medium (loss, asymmetry, partition, reboot); no radio propagation model (radio behaviour is measured on real boards) | designed | §1: radio and platform interfaces, neighbour filter for multi-hop on real boards, test levels; §10: route computation a pure function of the root's graph; §14: host scenarios of a replay after a power loss and of the counter-behind notice (a replacement board, two boards behind at each other, a live twin, a replayed notice, a forged notice beyond the ceiling) |
 | MP24 | Radio isolated behind a small interface (host tests, portability to other boards) | designed | §1: send, receive, carrier sense, link measurements |
 | MP25 | Versioned protocol: version field; other versions rejected cleanly and reported | designed | §11: 2-bit protocol version with an escape value to an extended version byte; other versions rejected and counted |
 | MP26 | Reusable: no dependency on SILy; candidate for a separate project | designed | §1 layering; Part I independent of Part II, SILy appears in Part I as examples only |
@@ -394,7 +395,8 @@ Recorded so the v1 design does not preclude it:
 - **Priorities and allowances** (fraction of the budget; 324 s in the EU
   profile):
   1. repair and reliability: acknowledgements (port 3), errors (port 4),
-     class 2 control (port 10), poisoning, solicitations and advertisements
+     class 2 control (port 10), counter-behind notices (port 11, §14),
+     poisoning, solicitations and advertisements
      after a Trickle reset (port 9); high-priority application messages
      (ports 16–127; SILy: punches, mode commands): 100 %;
   2. presence reports (port 1), periodic advertisements and the root beacon
@@ -1626,6 +1628,13 @@ DODAG version use serial-number arithmetic (RFC 1982).
   (broadcast). A node's address is the low 16 bits of its MAC (0x0000 and
   0xFFFF remapped), as LoRaMesher did in SILy-Arduino, overridable by
   configuration.
+- The root's address and configured addresses belong to roles, not to
+  boards: 0x0000 goes to whichever board holds the root's role, and a
+  configured address (SILy: set by role in each board's configuration)
+  goes to the board that takes the role. A replacement board thus takes
+  an address another board used, with its own frame counter; the
+  counter-behind notice brings it above the previous holder's counters at
+  its neighbours (§14).
 - Collisions: about 0.7 % probability for 30 boards. The root detects them
   from the node-information message (full MAC) and reports them, as well as a
   second root (frames from 0x0000 that are not its own) (MP22). Uniqueness
@@ -1643,7 +1652,7 @@ Overhead: 9 B header + 4 B tag = **13 B**.
 | 0 | versions | bits 7–6 protocol version (0 reserved, never valid; 1 this version; 2 next incompatible version; 3 escape: an extended version byte follows byte 0, for later versions, since four values could prove limiting and the escape costs nothing until needed; values not supported are rejected and counted, MP25); bit 5 key epoch (alternates at each key change, lets old and new keys coexist during the change, §14); bits 4–1 DODAG version (root-issued, incremented on global repair and parameter change, §9; serial arithmetic on 4 bits); bit 0 floating: the sender is ungrounded (§9, root sequence and grounding) |
 | 1–2 | link destination | next hop, or 0xFFFF (every neighbour) |
 | 3–4 | link source | sender |
-| 5–7 | frame counter | 24 bits, strictly increasing per sender for the board's whole life, never reset, even across key changes: persisted in NVS by blocks of 256 (§14); 2^24 frames last about 20 years of SILy use. Part of the AEAD nonce and replay check (§14); gaps give neighbours the delivery ratio (link estimation); identifies the frame for class 1 acknowledgements |
+| 5–7 | frame counter | 24 bits, strictly increasing per sender for the board's whole life, never reset, even across key changes (it may jump forward on a counter-behind notice, §14): persisted in NVS by blocks of 256 (§14); 2^24 frames last about 20 years of SILy use. Part of the AEAD nonce and replay check (§14); gaps give neighbours the delivery ratio (link estimation); identifies the frame for class 1 acknowledgements |
 | 8 | rank | sender's rank (§9: 8 per hop of ETX 1); 0 = root, 255 = no route or poisoned |
 | 9… | messages | encrypted |
 | last 4 | tag | AES-128-CCM, 32 bits (MIC-32 as LoRaWAN and IEEE 802.15.4; forging requires online attempts at radio speed, about 2^31 frames on average, years of continuous emission, and shows in authentication-failure counters, MP22; §14) |
@@ -1729,7 +1738,8 @@ Addressing modes:
 | 8 | management query / response | any, 1 | query: request identifier 1 B, object 1 B (0 counters, 1 neighbours, 2 routing state and parent set, 3 queues and duty cycle, 4 route-change log, 5 node information), offset 1 B; response: request identifier 1 B, object 1 B, offset 1 B, flags 1 B (bit 0 more follows), TLV entries ≤ 200 B (§13) |
 | 9 | DODAG information | link-local, 0 | empty: solicitation; otherwise flags 1 B, presence period 2 B, topology period 2 B, Imin 1 B, maximum rank increase 1 B, regional profile identifier 1 B, root sequence 1 B (§9) |
 | 10 | class 2 control | reverse direction of the flow, 0 | kind 1 B, flow port 1 B, then: kind 0 acknowledgement / NACK (receiver → sender): cumulative point 2 B, then missing ranges (first 2 B, count 1 B), none for a pure acknowledgement; kind 1 tail (sender → receiver other than the root): oldest unacknowledged 2 B, last 2 B; kind 2 gone (sender → receiver): first 2 B, count 1 B (§12) |
-| 0, 11–15 | reserved | | |
+| 11 | counter-behind notice | link-local, 0 | baseline X 3 B: the highest counter the sender accepted from the link destination's address; echo E 3 B: the lowest counter it rejected as a replay from that address since its last notice to it (§14). A longer payload is reserved for an extended counter (§18): a receiver reads the first 6 B |
+| 0, 12–15 | reserved | | |
 
 The presence report carries only the preferred parent: the root routes
 downward along preferred parents and takes alternatives from the parent-set
@@ -2177,6 +2187,7 @@ Recovery times (worst depth 8, a hop costing at most one class 1 timeout):
 | class 2 send window | 64 messages per flow, 8 flows per node | submission refused |
 | class 2 receiver | 64-sequence bitmap per flow | sequences beyond C + 64 are dropped unacknowledged (the sender's window prevents them) |
 | root graph | 64 nodes, depth 8 | new nodes not routed downward; alarm *graph full* (§13) |
+| notice backoff (§14 counter-behind notice) | 8 sources | least recently used source evicted (its queued notice with it): its next rejection notifies at once, within the cap of 1 notice per presence period |
 
 Reading of the table: the class 2 send window is the sender's own
 buffer, separate from the transmit queue; a class 1/2 message occupies a queue
@@ -2247,7 +2258,19 @@ WiFi):
   profile); replay-table evictions; class 1 attempts and parent switches;
   class 2 NACKs, resends, gone; channel busy and backoffs; reply windows
   kept for the preferred parent's frames and, at the root, immediate
-  replies (§8).
+  replies (§8); counter-behind notices (§14) queued (those on air count
+  among the messages sent on port 11), refused by the cap,
+  received, and received but not acted upon by reason (counter already
+  above X, echo not sent since boot, ceiling, own address heard, jumps per
+  boot spent, malformed), and counter jumps.
+- **Counter jumps** (§14): each jump is reported to the application as it
+  happens (old and new counter, notifier, X, E), for its journal.
+- **Own address heard**: the time of the last accepted frame of the
+  node's own address whose counter the node did not send since boot,
+  another board alive at the address (§14; a replay of the node's own
+  frames does not count). It refuses jumps for the silence limit; a
+  supervision signal for the application (SILy: the gateway's alarm of a
+  second gateway).
 - **Route-change log**: the last 32 events with time and cause (attempts
   exhausted, parent silent, better parent, new version, detach, rejoin).
 - **Authentication failures and replays per sender address** (MP22, §14).
@@ -2295,9 +2318,14 @@ WiFi):
   (§14).
 - **Duplicate address**: a node receiving a frame whose link source is its own
   address raises a presence flag; the root also sees two MACs for one address
-  in node-information reports (§11).
+  in node-information reports (§11). A frame of its own address with a
+  counter it did not send since boot is the evidence of another board
+  alive at the address (own address heard, above): its jumps are refused
+  meanwhile (§14 counter-behind notice).
 - **Second root**: a root hearing frames from 0x0000 that it did not send
-  raises an alarm.
+  (the same evidence) raises an alarm. The root has no presence of its own,
+  so its address-conflict flag is never cleared: the alarm and the jump
+  refusal rest on the time of the evidence, not on the flag.
 - **Foreign regional profile** (§9) and **unknown protocol version** (MP25)
   are counted and reported.
 - A **wrong SF** cannot be detected over the radio (§5).
@@ -2371,13 +2399,33 @@ keystream repeats: the XOR of two plaintexts leaks; authenticity weakens), so
 (link source, frame counter) must never repeat:
 
 - **The frame counter of a board increases for the board's whole life**,
-  across reboots, power losses and key changes; it is never reset (below).
-- **Addresses are unique in the network.** A collision of MAC-derived
-  addresses (0.7 % for 30 boards, §11) is a static property of the fleet:
-  the same two boards collide at every event. The root reports it at the
-  first bench test (address conflict, §13) and the operator overrides one
-  address. Until then, the two boards reuse nonces: the address-conflict
-  alarm must be cleared before any use in a race.
+  across reboots, power losses and key changes; it is never reset (below)
+  and only ever moves up (a jump, counter-behind notice below).
+- **An address is held by one board at a time**, with two exceptions.
+  - A collision of MAC-derived addresses (0.7 % for 30 boards, §11) is a
+    static property of the fleet: the same two boards collide at every
+    event. The root reports it at the first bench test (address conflict,
+    §13) and the operator overrides one address. Until then, the two
+    boards reuse nonces: the address-conflict alarm must be cleared before
+    any use in a race.
+  - An address moves between boards: the root's 0x0000 and configured
+    addresses belong to roles (§11), so a replacement board takes an
+    address another board used, with its own counter. Below the previous
+    holder's counters, its frames are rejected as replays by the
+    neighbours that heard that board and may repeat its nonces; the
+    counter-behind notice (below) moves it above them. Residual nonce
+    repeats under one key: (a) the replacement's frames before its jump
+    (usually seconds), when their counters fall in the previous holder's
+    range; (b) after the jump, if the previous holder sent more than the
+    margin (65 536) frames above the notifier's baseline that the notifier
+    never heard; (c) a live twin (two boards on at one address, hidden
+    from each other): the one ahead, rejected nowhere, reaches the range
+    of the one that jumped after the margin's frames, about 9.5 h at the
+    duty-cycle maximum (the shortest frame, 47 ms at SF7, within 324 s
+    per hour) and about 130 h at a busy relay's 500 frames per hour.
+    Procedure: after a board replacement or a duplicate-address alarm,
+    change the network password at the next occasion (key switch, below),
+    as after a full flash erase.
 - Rejected: the full MAC in the nonce (802.15.4 style). A receiver would need
   each neighbour's MAC before decrypting its first frame, hence an extra
   exchange.
@@ -2403,10 +2451,24 @@ keystream repeats: the XOR of two plaintexts leaks; authenticity weakens), so
   2^24 − 1 stops transmitting and reports it.
 - **Wear**: one write per 256 frames and one per boot, i.e. about one write
   per 2 h for an ordinary node, 2 per hour for a busy relay; NVS levels wear.
+- **Jump**, the second write path (counter-behind notice, below): the
+  counter moves up to a target, never down, never above the ceiling
+  0xC00000. The record moves to the target's block and is committed before
+  the counter moves (one write and commit, as at boot; at most 3 per
+  boot): a counter at or above the target is never used unrecorded. A jump
+  spends the counters it skips, up to millions (random starts span
+  [0, 2^23)); the ceiling keeps at least 2^22 − 1 counters, about 5 years
+  of a busy relay, whatever a notice says. In RAM the board keeps the
+  ranges it sent since boot (from its start to its next counter, the at
+  most 3 ranges jumped over excluded): the echo and the own-address
+  evidence below read them.
 - **Full flash erase** (`esptool erase_flash`, firmware reinstallation): the
   record is lost. The board then starts at a random block in [0, 2^23), which
-  makes a reuse unlikely without excluding it. Procedure: change the network
-  password (key switch, below) after a full erase of a board.
+  makes a reuse unlikely without excluding it. A restart below the board's
+  earlier counters is rejected as a replay by neighbours that heard them,
+  which resynchronise it by notices as a replacement (nonce residuals
+  above). Procedure: change the network password (key switch, below) after
+  a full erase of a board.
 
 ### Replay protection
 
@@ -2439,6 +2501,154 @@ keystream repeats: the XOR of two plaintexts leaks; authenticity weakens), so
   receivers that never heard its sender, is genuine and accepted; it creates
   a phantom link. Class 1 acknowledgements fail across it and its ETX removes
   it from parent sets (§9). No further defence.
+- **A sender behind** (a board that took an address another board used, a
+  random restart after a full erase): its frames are rejected as replays
+  by every neighbour that heard the higher counters; each such neighbour
+  sends it a counter-behind notice (below), which moves its counter above.
+
+### Counter-behind notice
+
+A board that takes an address another board used (§11; nonce, above)
+with a lower frame counter is rejected as a replay by every neighbour that
+heard the previous holder, until each neighbour loses power (the replay
+table is in RTC memory). At the home rehearsal a relay that had heard
+another board configured as gateway rejected the real gateway's frames
+for 53 minutes (729 frames, none accepted), until it was power-cycled
+(`docs/measurements.md`). The notice resynchronises such a board in band,
+without touching its neighbours: a gateway can be replaced during a race.
+
+**Notifier**: a receiver R rejecting a frame of link source S as a replay
+(its tag verified, its counter at or below R's baseline X for S).
+
+- No notice when S is R's own address: a twin's frames come back as
+  replays (R's replay table holds its own address once R accepted a frame
+  of it).
+- **The notice**: port 11 (§11), class 0, link-local to link destination
+  S, priority 1 (§6), normal admission (neither the control reserve nor
+  beyond the quota, §12). Payload X, then E, the echo: the lowest counter
+  R rejected from S since its last notice to S went on air. One notice per
+  source in the queue: a later rejection lowers its echo, never queues a
+  second one. X read when the notice is queued is X on air: R's baseline
+  for S rises only on an accepted frame of S, which drops the queued
+  notice (one already packed in the frame being sent then still goes on
+  air, with the new baseline: S, above it, ignores it).
+- **Backoff per source**: the first rejection of S notifies at once; the
+  next notices to S wait 1, 2, 4, then 8 presence periods. The gap goes
+  back to 1 period only after 8 presence periods without a rejection from
+  S (a new episode). An accepted frame of S drops a notice still queued to
+  S and restarts the echo, but keeps the backoff: with a live twin (below)
+  the twin ahead is accepted between the other's rejections, and ending
+  the backoff there would hold R's notices at the cap. 8 sources, the
+  least recently used evicted (§12). A notice refused by the queue or
+  lost is sent again at the next rejection after the backoff.
+- **Cap**: at most 1 notice per presence period by R, all sources
+  together. Without it an outsider replaying recorded frames of many
+  sources gets one notice per replayed frame from every receiver: an
+  airtime amplification. A notice alone in its frame is 21 B, 57 ms at
+  SF7 and 103 ms at SF8 (§4 formula): the cap holds R's notices to 6.8 s
+  per hour at SF7 and 12.4 s per hour at SF8, the worst SF (2.1 % and
+  3.8 % of the 324 s budget).
+
+**Board at S** receiving a notice (X, E) addressed to it:
+
+- Acted upon in an accepted frame and also in a frame rejected as a
+  replay, when its link destination is the board's own address; nothing
+  else of a rejected frame is used (no link estimation, no other
+  message). A port 11 message not link-local, in a frame to another link
+  destination (broadcast included), or shorter than 6 B is malformed:
+  counted and ignored.
+- It **jumps**, its next counter becoming X + the margin + 1 (margin
+  65 536), recorded before use (frame counter persistence, above), when
+  all of these hold:
+  - its next counter is at or below X (otherwise it is ahead already);
+  - it sent E since boot (the echo);
+  - X + the margin + 1 is at most the ceiling, 0xC00000;
+  - it did not hear its own address within the silence limit (2.5
+    presence periods, §9): an accepted frame of its address (above its
+    baseline for that address) with a counter it did not send since boot,
+    another board alive there;
+  - it jumped fewer than 3 times since boot.
+
+  Each refusal is counted by reason and each jump reported to the
+  application (§13).
+
+Why each rule (TLA+ `CounterNotice`, `spec/README.md`):
+
+- **Notices inside rejected frames**: a notice only raises a counter.
+  Without the rule, two boards behind at each other reject each other's
+  notices for ever (`CounterNotice_mutual_noJ1_live`).
+- **The + 1 of the target**: the previous holder's frames unheard by the
+  notifier are covered up to the margin; one more repeats a nonce
+  (residual b, above).
+- **The echo**: a notice is authentic but not fresh for a board whose
+  replay table does not know the notifier. Without the echo, a notice
+  recorded when sent to the previous holder and replayed to the
+  replacement sends it to a stale baseline + the margin, inside the
+  previous holder's range: nonces repeat without any loss, and its jumps
+  are spent. With it, a board acts only upon a notice provoked by its own
+  frames of this boot. "Sent since boot" excludes the ranges jumped over:
+  their counters were never sent.
+- **The lowest echo**: the notifier cannot tell a replayed frame of the
+  previous holder from the replacement's (both authentic, both at or
+  below its baseline). Echoing the latest rejection, one replay before
+  each notice spoils every echo and blocks the replacement while the
+  replays go on. With the lowest echo the spoil needs recorded frames
+  below the replacement's counters: none when the replacement starts below
+  the previous holder's range.
+- **Own address heard, fresh frames only**: if any frame of the own
+  address counted, replays included, one replay before each notice would
+  refuse every jump; with accepted frames only, an outsider refuses at
+  most one notice per fresh recorded frame of the previous holder, a
+  finite stock. A twin's frames inside a range the board jumped over
+  count. The evidence is time-bounded, not the address-conflict flag,
+  which the root never clears (§13).
+- **3 jumps per boot**: genuine notices may spend jumps too (neighbours'
+  baselines more than the margin apart, the lowest notice first: one jump
+  per level); 3 covers three levels. With a live twin it is the only hard
+  bound: without it and the own-address evidence, twins hidden from each
+  other leapfrog.
+- **The ceiling** is not a bound on the step: random starts span
+  [0, 2^23), so an honest gap reaches millions of counters. It bounds the
+  counter any notice reaches, an insider's forged one included.
+
+**No storm**: a notice is sent only on an authenticated replay, acting on
+one only raises a counter, and a higher counter never causes a
+rejection. Each jump removes causes of rejection and creates none:
+without a live twin the notices stop once the board is above every
+baseline of its neighbours (the model: a replacement, two boards behind
+at each other, a board behind at two neighbours, losses included). The
+only loop is a **live twin**, two boards on at one address, hidden from
+each other: each jump of one puts the other behind, until both have spent
+their 3 jumps. The notices then go on while both live, at the backoff
+of every receiver hearing both: one notice per 8 presence periods (the
+accepted frames of the twin ahead keep it), 0.86 s per hour at SF7 and
+1.5 s per hour at SF8 (0.26 % and 0.48 % of the 324 s budget; host
+scenario: 10 notices in 30 minutes, the 6 jumps within the first 12).
+The twins count the refused jumps (§13) and the root sees two MACs for
+one address (§11).
+
+**What remains possible**:
+
+- **Outsider** (no key): it cannot forge a notice, and a replayed one is
+  acted upon only by the board that sent the echoed counter in its
+  current boot; no counter moves down. Replayed data frames make
+  receivers notify, within the backoff and the cap. It can delay a
+  replacement, while it transmits: by replaying to it fresh recorded
+  frames of the previous holder (one notice refused per frame), or to its
+  notifiers recorded frames below the replacement's counters (blocked
+  while the replays go on). No lasting effect, no nonce repeat: a denial
+  of service while transmitting, accepted as jamming is (threat model,
+  above).
+- **Insider** (key holder, limits below): pushes a board's counter at
+  most to the ceiling, 3 times per boot; forged frames of a board's
+  address keep its jumps refused; forged frames with a low counter spoil
+  a notifier's echo.
+
+**Parameters**, chosen on paper (§18): margin 65 536 (one jump spends at
+least 1/256 of the counter range, about a month of a busy relay); ceiling
+0xC00000; 3 jumps per boot; backoff 1 to 8 presence periods over 8
+sources, back to 1 after 8 periods without a rejection; 1 notice per
+presence period.
 
 ### Key derivation
 
@@ -2554,11 +2764,16 @@ which runs on the root (SILy: the Gateway, over WiFi):
 1. LoRa CRC (unless option A6, below), then protocol version (MP25).
 2. Key selected by the epoch bit; CCM verification and decryption. Failure:
    counted per sender (MP22), frame dropped.
-3. Replay check (above). Failure: counted per sender, frame dropped.
+3. Replay check (above). Failure: counted per sender, frame dropped; if
+   the link source is not the node's own address, a counter-behind notice
+   to it may be queued, and a notice the frame carries for the node (link
+   destination its own address) is acted upon, nothing else of the frame
+   (above).
 4. Only then: neighbour table and link estimation (counter gap, rank,
    version, §9), duplicate address check (link source equal to the node's own,
-   §13), key switch, and the messages (link destination: own address or
-   0xFFFF; other frames are overheard for passive acknowledgements, §9).
+   §13), a notice still queued to the source dropped, key switch, and the
+   messages (link destination: own address or 0xFFFF; other frames are
+   overheard for passive acknowledgements, §9).
 
 ### Option A6 (LoRa CRC off)
 
@@ -2573,9 +2788,10 @@ Decided after measuring the corruption rate on the bench (§18).
 
 - **Any holder of a configured board or of the password is a full insider**:
   it decrypts everything, can impersonate any node (the link source is not
-  bound to a key), and can forge messages and routing information (attract
-  traffic with a low rank, then drop it). Detection is only indirect: class 2
-  gaps, rank errors, an inconsistent graph at the root.
+  bound to a key), and can forge messages, routing information (attract
+  traffic with a low rank, then drop it) and counter-behind notices (a
+  counter pushed up to the ceiling, above). Detection is only indirect:
+  class 2 gaps, rank errors, an inconsistent graph at the root.
 - **A captured board yields the key** (flash not encrypted): change the
   password on every other board (key switch above).
 - **Header in clear**: topology and traffic volume visible (S3).
@@ -2595,6 +2811,7 @@ Decided after measuring the corruption rate on the bench (§18).
 | frame counter, class 2 sender sequences | NVS, by blocks | reboot, power loss, factory reset; not a full flash erase (random restart) |
 | current, next or previous key; fingerprints | configuration (flash) | reboot, power loss (a reboot restarts the grace period); erased by factory reset |
 | replay table (with the duty-cycle window, §6) | RTC memory | soft reset, watchdog; not a power loss |
+| counter ranges sent since boot, jumps done; notice backoff, own address heard | RAM | nothing: a reboot restarts them |
 
 # Part II — SILy profile
 
@@ -2816,3 +3033,14 @@ in the DODAG information message (§9), so every node applies them:
 - Parameters chosen on paper (Imin, k, MaxRankIncrease, attempts,
   timeouts, holding, windows, cache sizes): check on the bench, together
   with the memory footprint of the mesh state (§12).
+- Counter-behind notice (§14): the margin (65 536), the backoff (1 to 8
+  presence periods, back to 1 after 8 periods without a rejection) and
+  the cap (1 notice per presence period) to check on boards: a
+  replacement gateway, a live twin (one notice per 8 periods per
+  receiver while it lives).
+- Extended frame counter, planned: the counter's high part in the nonce's
+  8 zero bytes, not on air (as LoRaWAN's 32-bit counter with 16 bits
+  sent), the receiver inferring it from its baseline; the counter-behind
+  notice then carries the full counter (its reserved longer payload,
+  §11), and the ceiling goes. A nonce format change: every board
+  reflashed together.

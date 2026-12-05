@@ -9,7 +9,7 @@ import unittest
 
 from mesh.dodag import DodagInfo
 from mesh.frame import RANK_INFINITE, ROOT
-from mesh.neighbours import EXPIRY_PERIODS, NeighbourTable
+from mesh.neighbours import EXPIRY_PERIODS, NeighbourTable, silence_ms
 from mesh.ports import NODE_INFO, PRESENCE, TOPOLOGY
 from mesh.profile import EU_869
 from mesh.radio import RX
@@ -126,6 +126,38 @@ class Minute(unittest.TestCase):
     def test_record_is_json(self):
         rec = _minute(Node(self.board), self.net.now)
         self.assertEqual(json.loads(json.dumps(rec)), rec)
+
+    def test_counter_behind_notice_counters_when_not_zero(self):
+        c = self.board.engine.counters
+        keys = (
+            ("nts", "notices_sent"),
+            ("ntc", "notices_capped"),
+            ("ntr", "notices_received"),
+            ("jmp", "jumps"),
+            ("nta", "notices_ahead"),
+            ("nte", "notices_echo"),
+            ("ntl", "notices_ceiling"),
+            ("ntt", "notices_twin"),
+            ("ntq", "notices_quota"),
+            ("ntm", "notices_malformed"),
+        )
+        rec = _minute(Node(self.board), self.net.now)
+        self.assertEqual([key for key, _ in keys if key in rec["link"]], [])  # all zero
+        saved = [getattr(c, name) for _, name in keys]
+        try:
+            for i, (_, name) in enumerate(keys):
+                setattr(c, name, 101 + i)  # each its own value
+            c.notices_capped = 0
+            rec = _minute(Node(self.board), self.net.now)
+        finally:
+            for (_, name), value in zip(keys, saved):
+                setattr(c, name, value)
+        link = rec["link"]
+        self.assertEqual([link.get(key) for key, _ in keys], [101, None] + list(range(103, 111)))
+        self.assertEqual(len(link), len(record.LINK) + 9)
+        # One key per counter: a key used twice would hide a counter.
+        fields = record.LINK + record.NOTICE
+        self.assertEqual(len(set([key for key, _ in fields])), len(fields))
 
     def test_drop_counts_of_the_sources_with_a_rate(self):
         node = Node(self.board)
@@ -274,6 +306,31 @@ class Transitions(unittest.TestCase):
         self.assertEqual(events[0][0], "detach")
         self.assertEqual(events[0][1]["was"], ROOT)
         self.assertTrue(events[0][1]["det"] >= 1)
+
+
+class Heard:
+    """The parts of a link engine `record.twin` reads."""
+
+    def __init__(self, heard, period_ms):
+        self.own_heard = heard
+        self.neighbours = NeighbourTable(7, period_ms)
+
+
+class Twin(unittest.TestCase):
+    """Another board heard at the box's own address (``own_heard``): the
+    seconds since, within the silence limit, as the engine's own rule."""
+
+    def test_never_heard(self):
+        self.assertIsNone(record.twin(Heard(None, 10000), 50000))
+
+    def test_within_the_silence_limit_only(self):
+        limit = silence_ms(10000)
+        e = Heard(20000, 10000)
+        self.assertEqual(record.twin(e, 20000), 0)
+        self.assertEqual(record.twin(e, 20000 + limit - 1), (limit - 1) // 1000)
+        self.assertIsNone(record.twin(e, 20000 + limit))
+        e.neighbours.set_period(20000)  # the period the root issued: a longer limit
+        self.assertEqual(record.twin(e, 20000 + limit), limit // 1000)
 
 
 class Extension(unittest.TestCase):

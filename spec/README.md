@@ -23,8 +23,10 @@ quoted by number below and in the models, each fixed since:
 
 The link and time models cover issues 1, 2 and 6, the choices made to fix
 them, and the options for a root beacon tolerating two consecutive losses.
-A routing model, `DODAG` (last section), covers issues 3 and 5, rank
-following, DODAG version lag and the rejoin after a solicitation. Each
+A routing model, `DODAG` (its own section), covers issues 3 and 5, rank
+following, DODAG version lag and the rejoin after a solicitation. A
+security model, `CounterNotice` (last section), checks a mechanism
+designed before its code: the counter-behind notice. Each
 defect has a configuration of the current design that
 must fail with a counterexample; the choices have configurations that must
 hold, plus configurations just beyond each bound that must fail (the bounds
@@ -143,6 +145,7 @@ they mirror (file:line, `src/mesh`).
 | `KMiss` | a relay X failing, its child C switching to another parent of its set and reporting, the root's silent-node alarm | T = 20 ticks |
 | `AckWindow` | a relay's acknowledgement window, ETX and advertised rank under lost acknowledgements: P4, bad-link detection | samples |
 | `LinkCut` | a link cut (both ways, or one way) and its return: P3 | T = 4 ticks |
+| `CounterNotice` | the counter-behind notice (checked before the code, which follows it): storm, grounded counters, nonce repeats, outsider replays, insider notices (last section) | events |
 
 ### Properties
 
@@ -1436,3 +1439,238 @@ How each fix is implemented, what it costs, and the limits accepted.
   node's own children no longer answer it in the window of its parent's
   advertisement (MESH_DESIGN §9, global repair wave; §18). To decide, then
   to model (`Versions = 2`) and check on the seed runs.
+
+# CounterNotice: counter-behind notice
+
+`CounterNotice.tla` models the counter-behind notice (MESH_DESIGN §14:
+nonce, replay protection, counter-behind notice). It was checked before
+the code, to find the mechanism's flaws; the code follows the rules below,
+and the model's header quotes it (file:line; known differences below).
+A board that takes an address
+another board used (a replacement gateway, a role address) with a lower
+frame counter is rejected as a replay by every neighbour that heard the
+previous holder, until each is power-cycled. A neighbour R that rejects a
+frame of link source S as a replay (tag verified, counter ≤ R's baseline
+X for S) sends S a link-local notice (port 11) carrying X and E, the
+lowest counter R rejected from S since its last notice to S (the echo),
+and a board at S raises its next counter to X + MARGIN + 1
+(link.py:1148-1287, `FrameCounter.raise_to`, counter.py:84-99): notifier
+rules N1 (no notice to R's own address), N2 and N3 (backoff per source
+from one presence period to 8, back to one after 8 periods without a
+rejection, at most 1 notice per period), N4 (the notice frame: X read when it goes on
+air, a newer rejection with a lower counter lowering the echo of a queued
+notice, an accepted frame of S dropping it); sender rules J1 (acted upon
+also inside a frame rejected as a replay), J2 (jump only if the next
+counter ≤ X), J3 (no jump past the ceiling: X + MARGIN + 1 at most the
+ceiling), J4 (at most K jumps per boot), J5 (no jump while the own address
+was heard within the silence limit: an accepted frame of that address
+whose counter the board did not send since boot), J7 (acted upon only if
+the board sent E since boot; "sent since boot" excludes the at most K
+ranges jumped over). The code's parameters: MARGIN 65 536, ceiling
+0xC00000, K = 3, backoff 1 to 8 presence periods over 8 sources (back to 1
+after 8 periods without a rejection), 1 notice per presence period
+(link.py:217-222, counter.py:41). The reporting of jumps and the alert
+(J6, J8) are not modelled. Two questions: no storm (no chain where
+handling a notice triggers the mechanism again), no weakening of
+security. Configurations `cfg/CounterNotice_<scenario>_<case>.cfg`.
+
+## Scope and abstractions
+
+- **Scenarios** (2–3 boards, MARGIN 2, ceiling 9, 12 or 14, counters ≤
+  15): `replace` (an old holder and its replacement at one address, a
+  neighbour hearing both; the old holder sends, is switched off for good,
+  then the replacement is switched on with a lower counter and an empty
+  replay table), `overlap` (as `replace`, the replacement starting inside
+  the old holder's range: 5, the old holder sending from 4), `stagger` (a
+  board behind at two neighbours whose baselines are more than MARGIN
+  apart), `mutual` (two replacements behind at each other), `twin` (a live
+  twin: two boards at one address, both on, hidden from each other, a
+  neighbour hearing both), `twinhear` (the twins hear each other).
+- **Reception** as the code orders it: tag, replay check, replay table
+  updated on acceptance before the duplicate-address step; a frame of the
+  receiver's own address, accepted or replayed, goes no further. Frames
+  are broadcast, each reception lost at will within `MaxLoss`.
+- **Backoff and cap** (N2, N3): a gate per (receiver, source); a rejection
+  with the gate open queues a notice and closes it; the environment
+  reopens it at any time (weakly fair); an accepted frame of the source
+  reopens it. **Queue** (N4): one notice per (receiver, source); its echo
+  is the lowest counter rejected from the source since the receiver's last
+  notice to it, the rejections while the gate is closed included (a newer
+  rejection with a lower counter lowers it, gate open or not); an accepted
+  frame of the source drops the notice and that lowest counter. X is the
+  notifier's baseline when the notice goes on air. The former rule, the
+  echo of the latest rejection, is kept as `Echo = "latest"` for its
+  defect witness.
+- **J5 flag**: set by a frame of the board's own address that it accepts
+  (above its baseline for that address) and whose counter it did not send
+  since boot; a replay does not set it. The former rule, any frame of the
+  own address accepted or replayed, is kept as `J5Replays` for its defect
+  witness. Cleared by the environment (the window has passed, weakly fair)
+  and once a notice to the board has been decided (the backoff gap exceeds
+  the window from the third notice on).
+- **Echo** (J7): the board acts upon a notice only if it sent the echoed
+  counter since boot. "Sent since boot", in J5 and J7: [start, first jump
+  origin) ∪ each [jump target, next jump origin) ∪ [last jump target, next
+  counter), the ranges jumped over excluded (in the model, the counters of
+  the board's frames in the log, the same set). `Echo = "none"` only in
+  the two witnesses of the defect it fixes and in the contrast of the
+  spoiled echo (`_replace_outsider_spoil_noecho_live`).
+- **Budgets**: each board sends at most a budget of data frames and of
+  notices. For liveness (`Lazy`) a board sends a data frame only when it is
+  useful (behind at a neighbour whose gate is open and holds no notice for
+  it); the frames left out change nothing convergence depends on (at
+  most a notifier's echo lowered to a counter of the board). The
+  budgets bound the frames spent before convergence and stand for the gap
+  of millions of counters a board would otherwise climb through one
+  rejected frame at a time: such a climb is not convergence.
+- **Attackers**: an outsider records every frame sent in the model and
+  replays any of them to any board (`MaxReplay` replays; a replay to
+  several boards acts as separate replays); an insider delivers notices of
+  any value up to the ceiling, with an echo the board accepts.
+- Not modelled: time (the backoff gaps, the J5 window, the queue delay),
+  reboots of the notifiers (their replay tables lost), the 8-entry table of
+  N2 (an eviction sends a notice earlier and forgets the lowest counter
+  kept, which an outsider replaying frames of other sources might use
+  against the lowest echo), counters wrapping, an insider forging data
+  frames, a malformed notice (a port 11 message not link-local, in a frame
+  to another link destination or shorter than 6 B: counted and ignored,
+  link.py:1260-1262).
+
+## Known differences with the code
+
+- **Backoff kept across acceptances**: in the model an accepted frame of
+  the source reopens the notifier's gate; in the code it drops the
+  notice queued to the source and the lowest counter kept, but keeps the
+  backoff (link.py:1030-1031, 1229-1237), whose gap goes back to one
+  presence period only after 8 periods without a rejection from the
+  source (link.py:1187-1190). With a live twin the frames of the twin
+  ahead, accepted, then no longer reopen it: once both twins have spent
+  their K jumps, the notices to the address run at the backoff, one per 8
+  presence periods per notifier hearing both, for as long as both twins
+  live. The model's convergence holds for the code: without a live twin
+  a notifier's baseline for an address rises only on frames of the board
+  at that address, which is then not behind there, and after its jump no
+  rejection of it follows at that notifier; the backoff kept across those
+  acceptances delays no notice the board needs. The model bounds the
+  jumps (`_twin_safe`), not the rate of notices, which it does not
+  distinguish.
+- **A notice dropped too late**: a notice already packed in the frame
+  being sent when an accepted frame of its source drops it still goes on
+  air, with the notifier's new baseline (link.py:1239-1248); the model
+  drops it. A genuine notice: the board ahead, the one just accepted,
+  ignores it (J2).
+
+## Properties
+
+- **Settle** (storm): eventually no board is behind (its next counter ≤ the
+  baseline of a neighbour that is on and hears it) and no notice is queued,
+  hence none is sent. **Converge**: the first part only (with an outsider,
+  whose replays make neighbours send notices to boards not behind).
+- **Monotone** (action property): counters never decrease;
+  **JumpsBounded**: at most K jumps per board.
+- **Grounded**: a board's next counter ≤ max(its start, the highest counter
+  sent at its address + MARGIN + 1): a jump derives from genuine history.
+  **GroundedCeil** (insider): ≤ max(that, the ceiling), J3 bounding the
+  jump target X + MARGIN + 1 by the ceiling.
+- **NonceFresh**: no frame sent after its board's jump shares (address,
+  counter) with a frame of another board, sent before or after it.
+- Witnesses: a jump happens (`NoJump`), the replacement converges
+  (`NotSettled`), the J5 flag is set while a notice the board would jump
+  on is queued (`NoJ5Refusal`).
+
+## Results
+
+Each configuration's outcome is its expectation (`spec/run.sh`); names
+after the first drop the `CounterNotice` prefix.
+
+| Item | Result | Configurations |
+|---|---|---|
+| Storm, without a live twin | none: a replacement (2 losses), two boards behind at each other (2 losses) and a board behind at two neighbours (K = 2, 1 loss) end with no board behind and no notice queued; the replacement does jump and settle | `CounterNotice_replace_live`, `_mutual_live`, `_stagger_K2_live` hold; `_replace_witness_settle` violates `NotSettled` |
+| J1 | needed: without it two boards behind at each other each reject the other's notice, for ever | `_mutual_noJ1_live` violates `Settle` |
+| J4 bound with genuine notices | a board behind at neighbours whose baselines are more than MARGIN apart may need one jump per level (the lowest notice first); K = 1 with two levels leaves it rejected | `_stagger_K1_live` violates `Settle` |
+| Counters grounded | monotone; with an outsider, never beyond the highest counter sent at the address + MARGIN + 1; with an insider, never beyond the ceiling, which J3 is needed for | `_replace_safe`, `_replace_outsider`, `_replace_insider` hold; `_replace_insider_grounded` violates `Grounded`, `_replace_insider_noJ3` `GroundedCeil` |
+| Nonce, old holder's frames above the notifier's baseline, unheard by it (residual b) | no repeat with MARGIN of them, also with the outsider; a repeat with MARGIN + 1 | `_replace_safe`, `_replace_outsider` hold; `_replace_nonce_loss3` violates `NonceFresh` |
+| Nonce, live twin ahead (residual c) | no repeat while the twin has sent at most MARGIN frames above the notifier's X; its (MARGIN + 1)-th repeats one | `_twin_nonce2` holds; `_twin_nonce3` violates `NonceFresh` |
+| Replayed old notice (outsider), J7 | without the echo, a recorded notice replayed to the replacement (its empty replay table accepts it) makes it jump to a stale baseline + MARGIN + 1, inside the old holder's range: nonces repeat without any loss; with K = 1 the jump is spent there and the current notice refused (J4). With the echo: no repeat after a jump (outsider, 2 losses), converges at K = 1 | `_replace_outsider_nonce` violates `NonceFresh`, `_replace_outsider_K1_live` `Converge` (both without the echo); `_replace_outsider`, `_replace_outsider_K1_echo_live` hold |
+| J5 and replays to the replacement | former rule (any frame of the own address, replays included): one replay before each notice refuses every jump while the replays go on; without J5 it converges. Rule of the design: at most one notice refused per fresh recorded frame of the old holder (4 replays, 2 such frames, then it converges), a bound reached | `_replace_outsider_J5_live` violates `Converge`; `_replace_outsider_noJ5_live`, `_replace_outsider_J5fresh_live` hold; `_replace_outsider_J5fresh_tight_live` violates `Converge` |
+| Echo spoiled at the notifier | former rule (the echo of the latest rejection): a recorded frame of the old holder replayed to the notifier while the replacement's notice is queued replaces the echo, and the replacement ignores the notice: one replay per notice blocks every jump while the replays go on; without the echo the same replays help. Lowest echo (the design): the same replays, the recorded frames above the replacement's counters, delay it by one notice per replay, then it converges. Residual: a replacement starting inside the old holder's range, a recorded frame below its counters replayed before each notice blocks every jump while the replays go on | `_replace_outsider_spoil_latest_live` violates `Converge`; `_replace_outsider_spoil_noecho_live`, `_replace_outsider_spoil_live` hold; `_overlap_outsider_spoil_live` violates `Converge` |
+| J5 and a live twin | a frame of the twin ahead, heard by the board behind, sets its flag while a notice it would jump on is queued | `_twinhear_flag` violates `NoJ5Refusal` |
+| Live twin | jumps ≤ K (J4); without J4 and J5 a twin jumps beyond K; J5 alone bounds nothing once its window may end between notices: the twin's frames set the flag, those inside the range the board jumped over included (the former "sent since boot", start ≤ counter < next counter, left them out), and the window ends before the next notice | `_twin_safe` holds; `_twin_leapfrog`, `_twinhear_J5only` violate `JumpsBounded` |
+| Non-vacuity | a jump happens | `_replace_witness_jump` violates `NoJump` |
+
+## Findings for the design
+
+- **No storm** without a live twin: notices stop once every board is above
+  its neighbours' baselines, losses included; J1 is what breaks the mutual
+  deadlock. The design's argument holds in the model.
+- **The echo (J7)** closes the replayed old notice: a notice is authentic
+  but not fresh for a board with an empty replay table, and one recorded
+  while the old holder was more than MARGIN frames earlier sent the
+  replacement into the old holder's used range and could spend its jump
+  quota. With the echo the replacement acts only upon a notice provoked by
+  its own frames of this boot. Its residual, not modelled, is a
+  replacement whose own counters already cover the echoed one
+  (residual a). "Sent since boot" excludes the ranges jumped over (at
+  most K per boot, recorded by the board): start ≤ E < next counter would
+  accept counters the board never sent, and would not count as evidence
+  for J5 the twin's frames inside them (below).
+- **Echo spoiled at the notifier**: the notifier cannot tell a replayed
+  frame of the old holder from the replacement's frame (both authentic,
+  both at or below its baseline), and its notices to the address share
+  one backoff. Under the former rule (the echo of the latest rejection) a
+  replay arriving while the replacement's notice is queued replaced the
+  echo, one arriving when the backoff ends took the notice itself: the
+  notice carried a counter the replacement did not send and was ignored,
+  and the backoff ran again. Any recorded frame of the address served and
+  was not used up (a rejection changes nothing at the notifier): one
+  replay per notice to each notifier blocked the replacement while the
+  outsider kept at it. Without the echo such notices carry the current
+  baseline and help, but a replayed old notice repeats nonces: the echo
+  stays.
+- **Lowest echo** (the mitigation): the notifier echoes the lowest counter
+  rejected from the source since its last notice to it, the rejections
+  during the backoff included. A replay then spoils a notice only with a
+  recorded frame below every counter of the replacement rejected by that
+  notifier since its last notice; a replay alone, before any frame of the
+  replacement in the backoff, delays it by one notice per replay. The
+  replacement converges when every recorded frame of the old holder lies
+  above its counters (a replacement starting below the old holder's
+  range). Residual: a replacement starting inside or above part of the
+  old holder's range, the outsider holding recorded frames below its
+  counters, is blocked while the replays go on (one per notice and
+  notifier, one per 8 presence periods once the backoff has doubled),
+  with no lasting effect and no nonce repeat: the denial of service of an
+  active outsider, accepted as jamming is.
+- **J2's + 1**: MARGIN frames of the old holder unheard by the notifier
+  are covered, MARGIN + 1 repeat a nonce (residual b); the live twin's
+  catch-up (residual c) has the same bound.
+- **N4**: X read when the notice goes on air (read at the rejection, a
+  notice that waits while the baseline rises is stale, as a replayed one
+  is); a newer rejection with a lower counter lowers the echo of a queued
+  notice, gate open or not; an accepted frame of the source drops it.
+- **J5's evidence**: only an accepted frame with a counter the board did
+  not send; the board's own frames replayed back no longer set the flag,
+  a frame of a live twin inside a range the board jumped over does.
+  An outsider replaying to the replacement refuses at most one notice per
+  fresh recorded frame of the old holder (above the replacement's baseline
+  for its address, so used once, in increasing order); in time one such
+  frame refuses every notice of one window (2.5 presence periods). A live
+  twin heard still sets it.
+- **Outsider**, with the design's rules: no counter moved down or beyond
+  genuine history + MARGIN + 1, no nonce repeat after a jump beyond
+  residuals b and c; it can delay the replacement through J5 by its stock
+  of fresh recorded frames, through the notifiers by one notice per
+  replay, block it there for as long as it replays only with recorded
+  frames below the replacement's counters (above), and make notifiers
+  spend airtime within N2 and N3.
+- **Insider**: pushes a counter up to the ceiling (J3 bounds the counter
+  reached, X + MARGIN + 1), K times per boot (J4); not modelled, forged
+  fresh frames of a board's address keep its J5 flag set, and forged
+  frames with a low counter to a notifier spoil its echo whatever the
+  board's start.
+- **J3 on the counter reached**: the next counter never exceeds the
+  ceiling; a board behind a baseline within MARGIN of the ceiling is not
+  resynchronised (the `_replace_outsider_K1` configurations, whose old
+  holder's frames reach counter 11, use a ceiling of 14 for this reason).
+- **K**: genuine notices may spend jumps too (baselines more than MARGIN
+  apart, the lowest first): K = 3 covers three such levels.

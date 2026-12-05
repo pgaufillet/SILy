@@ -407,6 +407,86 @@ device timing every call (31 µs per call on top, included below).
   lateness over the 30 ms bound 29 times, the longest 106 ms, 0.07 % deaf
   (the node of the two-board run: a 957 ms write).
 
+## 2026-12-05 — four T3S3 boards, home rehearsal at −9 dBm
+
+Conditions: four boards indoors (`d232bbe` deployed), SF7, −9 dBm, test
+traffic every 10 s, presence every 30 s (P), journal records every 10 s;
+hops forced by the neighbour filter (`allow`), each relay dropping 30 % of
+the gateway's frames on purpose (`drop`); the gateway on the laptop's USB,
+the other boards on battery packs, a mains charger or the laptop. Phase 1,
+a chain gateway – relay 1 – leaf, the fourth board sniffing (`make sniff`);
+phase 2, a diamond (two relays between the gateway and the leaf). Results
+from `make field` and the journal summaries; the boards' clocks by
+`make configure` and the gateway's clock offsets.
+
+### Formation, restarts and repair
+
+- Chain: both nodes attached 5.3 s after the gateway's boot, the leaf at 2
+  hops.
+- Gateway restarts: two short ones (reset button; a `make journal`), every
+  node settled on the new version within 0.0–0.4 P (simulator's bound
+  2.2 P), no test message failed; one long one (unplugged 107 s), settled
+  within 0.7–1.3 P (bound 5.4 P), 9 and 10 test messages failed while the
+  gateway was away, no detach. The reset button reads as a power-on.
+- Repair: in the diamond, the leaf's preferred parent stopped (its
+  application stopped from the host, radio in standby); the leaf, with the
+  other relay in its parent set, switched to it 14 s later without
+  detaching; no test message failed; the gateway's alarms for the stopped
+  relay at 63 s (late) and 123 s (silent).
+- A relay booting while the leaf was attached joined through the leaf
+  first (3 hops) for 6 and 52 s, then switched to the gateway it also
+  hears: its boot answer window took the leaf, the gateway's frames being
+  dropped at 30 %.
+- Replay baseline of a reused address: a board that had heard, at power-up,
+  another board still configured as gateway 0 from an earlier run kept that
+  board's frame counter for address 0 in its replay table (RTC memory)
+  through its reconfiguration and two hard resets; the real gateway's
+  frames, with a lower counter, were all rejected as replays (729 in 53
+  minutes, none accepted): the relay joined through the leaf, and after the
+  other relay was switched off neither it nor the leaf could reach the
+  gateway for 20 minutes, until the relay was power-cycled. A spare board
+  taking a used address meets the same rejection from every neighbour
+  still powered.
+- A battery pack shared by two boards reset both at every plug or unplug
+  of either: one power source per board.
+
+### Delivery, duty cycle, security
+
+- Test messages at the gateway: 99.5–100 % per node and phase (one missing
+  around a restart), no duplicate.
+- Duty cycle: at most 2.8 % of time on air in the first hour (relay 1),
+  1.7–1.9 % for the gateway; no wait for the window, no report dropped.
+- Capture (phase 1, 39 minutes): 1641 frames of the network, all opened
+  with the key, none without it, no plaintext found in a raw frame; the
+  sniffer heard 97.0–98.9 % of the frames each box counts as sent, and 94
+  frames with a CRC error out of 1737 headers; 2 foreign frames at
+  −114 dBm.
+- Authentication: a board configured with another password for 5 minutes:
+  its frames counted as authentication failures (gateway 10), none
+  accepted; the leaf's alarm `K` (authentication failures) on the page.
+
+### Gateway load
+
+- Root's reply turnaround `tr`: median of the minute medians 23.4–23.7 ms
+  per boot (bench 21 ms, slot 52 ms); worst minute p90 84–330 ms, and one
+  minute at 1516 ms during the first phase (not explained yet).
+- Page load from a laptop joined to the gateway's access point: the page
+  (29.3 KB) in 707 ms, each status poll (2.1 KB) in 182–655 ms with a
+  phone's page open too. The web server's longest stretch per boot
+  56–134 ms.
+- Loop lateness: 0.09–0.15 % of the time deaf, the longest wake 192 ms;
+  the journal's longest write 124–202 ms.
+
+### Clocks
+
+- Gateway against NTP: +33.3 and +30.4 ppm over 77 and 36 minutes (the
+  laptop's error against NTP in each `host` line, −40 to −98 ms). Nodes
+  placed by the gateway's offsets: +17.7 to +39.3 ppm against it.
+- Anchors from the phone's page, against the gateway's RTC set by
+  `make configure`: the page 63–124 ms behind. After the long restart (RTC
+  lost) the page set the gateway's clock 1.5 s behind the laptop (not
+  explained yet).
+
 ## 2026-10-19 — simulator speed, host
 
 `make simbench NODES=<n>` (`tools/simbench.py`, see its docstring): grid of

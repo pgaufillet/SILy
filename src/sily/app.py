@@ -59,8 +59,12 @@ new segment at each boot (boot number counted in the NVS namespace
 the ``clock`` lines anchoring its clock to the time of a phone showing the
 page (``sily.utc``, the RTC set to each), a ``min`` record every
 ``journal.minute_s`` (the battery read then, and cached for the presence
-extension), the ``ev`` events of the monitor's polls, the failures of own
-messages and, on the gateway, the reports received; a ``stop`` or
+extension), the ``ev`` events of the monitor's polls (among them
+``twin``, at the start of each episode of another board heard at the
+box's own address, ``record.twin``: the status's ``twin_s``, an alarm on
+the page and the display), the failures of own messages, the frame
+counter's jumps (``jump``, on a counter-behind notice) and, on the
+gateway, the reports received; a ``stop`` or
 ``fatal`` line ends it. On the gateway, the writer also keeps the reports
 in the view of the mesh (``sily.nodes``, `App.mesh`, for the web page).
 The minute record carries the test traffic's figures (``tt``) when there
@@ -73,9 +77,9 @@ timestamps) and, on every box, the loop's lateness (``lp``,
 ``sily.lateness``: a task started with the mesh's, its period and bound
 in the boot record). The journal is synced after the boot record, every
 ``journal.sync_s`` and at stop and crash. The mesh core's callbacks (report
-handler, failure callback, presence extension) run inside its step, on the
-root's reply path: they only queue an item or return cached bytes; a task
-formats and writes, yielding between items.
+handler, failure and jump callbacks, presence extension) run inside its
+step, on the root's reply path: they only queue an item or return cached
+bytes; a task formats and writes, yielding between items.
 """
 
 import asyncio
@@ -115,6 +119,7 @@ SAFE_JOURNAL_KB = 1 << 20  # bound of the journal for the safe line: no segment 
 # Kinds of the queued items.
 _REPORT = 0  # (_REPORT, t, port, origin, report)
 _FAIL = 1  # (_FAIL, t, dest, port, seq, reason)
+_JUMP = 2  # (_JUMP, t, old, new, notifier, x, echo)
 
 # Outcomes of `boot` and `start` (the board only sees the console lines).
 STOPPED = "stopped"  # Ctrl-C or App.stop: at the REPL
@@ -192,6 +197,7 @@ class App:
         self.queue = journal.Queue(QUEUE_ITEMS)
         self.boot = None
         self.state = record.DETACHED
+        self.twin = False  # another board heard at the own address at the last poll
         self.battery = None  # mV, read every minute
         self.mode = 0  # operating mode (record.MODES), carried in the presence extension
         self.extension = record.encode_extension(None, 0)
@@ -259,6 +265,7 @@ class App:
             clock=self.clock,
         )
         self.stack.engine.on_failure(self._on_failure)
+        self.stack.engine.on_jump(self._on_jump)
         if cfg["led"]:
             self.led = hw.led()
             self.led.value(0)
@@ -440,6 +447,9 @@ class App:
     def _on_failure(self, dest, port, seq, reason):
         self.queue.put((_FAIL, self.clock.now(), dest, port, seq, reason))
 
+    def _on_jump(self, old, new, notifier, x, echo):
+        self.queue.put((_JUMP, self.clock.now(), old, new, notifier, x, echo))
+
     # --- Journal tasks -----------------------------------------------------------------
 
     def _write_item(self, item):
@@ -447,6 +457,9 @@ class App:
             self.journal.write(item[1], "ev", record.failure(item[2], item[3], item[4], item[5]))
             for listener in self.failure_listeners:
                 listener(item[2], item[3], item[4], item[5])
+        elif item[0] == _JUMP:
+            fields = record.jump(item[2], item[3], item[4], item[5], item[6])
+            self.journal.write(item[1], "ev", fields)
         else:
             kind, fields = record.report(item[2], item[3], item[4])
             self.journal.write(item[1], kind, fields)
@@ -516,16 +529,23 @@ class App:
             self.stack.runner.stop()
 
     def poll(self):
-        """Read the mesh state (once a second): journal its changes, show it."""
+        """Read the mesh state (once a second): journal its changes and the
+        start of another board heard at the own address, show it."""
         stack = self.stack
-        cur = record.state(stack.engine, stack.routing)
+        e = stack.engine
+        now = self.clock.now()
+        cur = record.state(e, stack.routing)
         if cur != self.state:
             events = record.transitions(self.state, cur)
             self.state = cur
-            now = self.clock.now()
             for name, fields in events:
                 fields["e"] = name
                 self.journal.write(now, "ev", fields)
+        twin = record.twin(e, now) is not None
+        if twin != self.twin:
+            self.twin = twin
+            if twin:
+                self.journal.write(now, "ev", {"e": "twin", "heard": e.own_heard})
         attached = cur[0] == 1
         if attached != self.attached:
             self.attached = attached
@@ -550,7 +570,9 @@ class App:
     def status(self):
         """Return the state of the box as one dict (display, web page);
         ``utc``: the UTC now by the last anchor (``sily.utc``), ms since the
-        Unix epoch, None without one."""
+        Unix epoch, None without one; ``twin_s``: the seconds since another
+        board was heard at the box's address, within the silence limit
+        (``record.twin``), else None."""
         cfg = self.cfg
         out = {
             "role": cfg["role"],
@@ -581,6 +603,7 @@ class App:
                 "grounded": s[3] == 1,
                 "neighbours": [dict(zip(record.NEIGHBOUR_FIELDS, row)) for row in rows],
                 "foreign": foreign,
+                "twin_s": record.twin(e, now),
                 "counters": {
                     "tx_frames": c.tx_frames,
                     "rx_frames": c.rx_frames,

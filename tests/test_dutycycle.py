@@ -34,6 +34,7 @@ class PortPriority(unittest.TestCase):
         for port in (ports.ECHO, ports.TRACEROUTE, ports.MANAGEMENT):
             self.assertEqual(priority(port), PRIORITY_LOW)
         self.assertEqual(priority(ports.CLASS2_CONTROL), PRIORITY_REPAIR)
+        self.assertEqual(priority(ports.COUNTER_NOTICE), PRIORITY_REPAIR)  # repair, as 3 and 4
 
     def test_dodag_information_depends_on_trickle_reset(self):
         self.assertEqual(priority(ports.DODAG_INFO), PRIORITY_PERIODIC)
@@ -48,7 +49,7 @@ class PortPriority(unittest.TestCase):
             self.assertEqual(priority(port), PRIORITY_LOW)
 
     def test_reserved_and_invalid_ports(self):
-        for port in (0, 11, 12, 15, 256, -1):
+        for port in (0, 12, 13, 14, 15, 256, -1):
             self.assertRaises(ValueError, priority, port)
 
 

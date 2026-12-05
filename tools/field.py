@@ -65,8 +65,9 @@ whose docstring lists the fields a field trace adds) opens in
 - ``q``: the minute record's queue length, when it changed (0 at boot);
 - ``cnt``: per minute record, the increase since the previous one of the
   boot (from 0 at boot) of its counters, named by the attributes of
-  ``sily.record`` (``LINK``, ``ROUTING``, ``DODAG``, ``PARENTS``,
-  ``REPORTER``: the simulator's names where they overlap), plus
+  ``sily.record`` (``LINK``, ``NOTICE``, absent meaning zero, ``ROUTING``,
+  ``DODAG``, ``PARENTS``, ``REPORTER``: the simulator's names where they
+  overlap), plus
   ``neighbour_evictions``, ``neighbour_expiries``, ``radio_`` and the
   adapter's statistic (``RADIO``) and, of a node's test traffic,
   ``test_submitted``, ``test_accepted``, ``test_refused``,
@@ -278,7 +279,7 @@ DELIVERY = tuple(
 
 # Counters of the minute record: (piece, ((key, name in the trace), ...)).
 COUNTERS = (
-    ("link", record.LINK),
+    ("link", record.LINK + record.NOTICE),
     (
         "rt",
         record.ROUTING

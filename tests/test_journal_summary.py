@@ -453,6 +453,28 @@ class Summary(unittest.TestCase):
             self.assertEqual(line in out, expected, out)
             self.assertTrue(any("t against the laptop +48.1 ppm" in x for x in out), out)
 
+    def test_counter_jumps_and_another_board_at_the_address(self):
+        s = journal_summary.summarise(self.runs[0])
+        self.assertEqual((s["jumps"], s["twins"]), ([], []))
+        lines = journal_summary.report(s)
+        self.assertFalse(any("jump" in line or "another board" in line for line in lines))
+        boot = {"b": 7, "t": 0, "k": "boot", "role": "gateway", "address": 0, "name": "base"}
+        jump = {"e": "jump", "old": 1200, "new": 71137, "src": 3, "x": 5600, "echo": 1100}
+        run = [boot, dict(jump, b=7, t=30000, k="ev")]
+        for t in (40000, 400000):
+            run.append({"b": 7, "t": t, "k": "ev", "e": "twin", "heard": t - 300})
+        s = journal_summary.summarise(run)
+        self.assertEqual(s["jumps"], [(30.0, 1200, 71137, 3, 5600, 1100)])
+        self.assertEqual(s["twins"], [40.0, 400.0])
+        lines = journal_summary.report(s)
+        self.assertTrue(
+            "  frame counter jump at 0:00:30: 1200 to 71137 (notice of 3, its baseline 5600,"
+            " echo 1100)" in lines,
+            lines,
+        )
+        twins = "  ANOTHER BOARD AT THIS ADDRESS heard: 2 episodes, at 0:00:40, 0:06:40"
+        self.assertTrue(twins in lines, lines)
+
     def test_power_cut_boot(self):
         s = journal_summary.summarise(self.runs[1])
         self.assertEqual((s["boot"], s["end"], s["attach_s"]), (2, None, 5.0))
