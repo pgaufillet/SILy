@@ -582,6 +582,32 @@ class FollowParentRank(unittest.TestCase):
         self.assertEqual(m.consistent((B, C, D)), [])
 
 
+class _UpwardTo(RadioObserver):
+    """(end, fate at dst, rank in the frame, rank of dst) of each frame of
+    source to dst carrying an upward application message; the rank of dst:
+    its own at the frame's end, before it handles the frame."""
+
+    def __init__(self, mesh, source, dst):
+        self.mesh = mesh
+        self.source = source
+        self.dst = dst
+        self.frames = []
+        self._on_air = {}
+
+    def transmitting(self, source, f, start, end, receivers):
+        if source == self.source:
+            h, msgs = _open(f)
+            upward = (frame.UPWARD, frame.FIRST_HOP)
+            if h.dest == self.dst and any(x.port == APP and x.mode in upward for x in msgs):
+                self._on_air[start] = ([r[0] for r in receivers], h.rank)
+
+    def ended(self, source, start, end, fates):
+        if source == self.source and start in self._on_air:
+            dsts, rank = self._on_air.pop(start)
+            fate = fates[dsts.index(self.dst)] if self.dst in dsts else None
+            self.frames.append((end, fate, rank, self.mesh.rank(self.dst)))
+
+
 class LoopDuringRepair(unittest.TestCase):
     """Line root — A — B — C — D (+ sniffer). B stops hearing A and C (links
     A -> B and C -> B cut) and its view of C is stale: rank 8, as if C's
@@ -636,6 +662,8 @@ class LoopDuringRepair(unittest.TestCase):
         until = start + 24000  # B's attempts to A and their retry delays, then the climb
         log = m.watch((B, C, D), start)
         loops = m.loop_samples((B, C, D), start, until)
+        upward = _UpwardTo(m, B, C)
+        m.net.medium.observers.append(upward)
         m.net.medium.cut(A, B)
         m.net.medium.cut(C, B)
         # The stale view, as if from a frame of C heard now: C, silent from
@@ -661,9 +689,15 @@ class LoopDuringRepair(unittest.TestCase):
         loop_at, parent = switched(log, B, A)
         self.assertEqual(parent, C)  # the loop B -> C -> B formed
         # C saw B's rank not above its own (rank error: Trickle reset and an
-        # advertisement at once); B follows C's new rank, C B's, and so on.
-        # Each return of B's message to B is counted as a loop.
-        self.assertTrue(c.routing.dodag.counters.rank_errors >= 1)
+        # advertisement at once) when it received a frame of B carrying an
+        # upward message at such a rank: the only one may be lost at C (a
+        # collision with D, hidden from B), B's next ones carrying a rank
+        # already above C's (B followed C). B follows C's new rank, C B's,
+        # and so on. Each return of B's message to B is counted as a loop.
+        seen = [f for f in upward.frames if f[1] == OK and f[3] != RANK_INFINITE]
+        inconsistent = [f for f in seen if f[2] <= f[3]]
+        if inconsistent:
+            self.assertTrue(c.routing.dodag.counters.rank_errors >= 1, upward.frames)
         self.assertTrue(b.routing.counters.loops >= len(returned), returned)
         # Broken by the bound: B kept C while its rank stayed within L + 56
         # (L at most its rank before), then detached, without another
@@ -707,8 +741,10 @@ class LoopDuringRepair(unittest.TestCase):
         self.assertFalse(m.looped((A, B, C, D)))
         self.assertEqual(m.preferred(A), ROOT)
         # D's messages are delivered at most once each (they may be lost in
-        # a loop of the isolated phase: dropped as duplicates, §9).
-        self.assertEqual(len(sent_d), 2)
+        # a loop of the isolated phase: dropped as duplicates, §9). They
+        # enter on C's rank error: none without it (C saw no inconsistency).
+        if inconsistent:
+            self.assertEqual(len(sent_d), 2)
         delivered = [p for o, p in m.root.inbox_from(APP) if o == D]
         self.assertEqual(len(delivered), len(set(delivered)))
 
