@@ -638,8 +638,14 @@ class LoopDuringRepair(unittest.TestCase):
         loops = m.loop_samples((B, C, D), start, until)
         m.net.medium.cut(A, B)
         m.net.medium.cut(C, B)
-        b.engine.neighbours.get(C).rank = 8
-        b.engine.neighbours.get(C).sequence = parents.sequence
+        # The stale view, as if from a frame of C heard now: C, silent from
+        # here (C -> B cut), stays within the silence limit until the repair.
+        # (Left at C's last real frame, a presence of C lost at B before the
+        # cut could put the repair past the limit: B would not take C.)
+        stale = b.engine.neighbours.get(C)
+        stale.rank = 8
+        stale.sequence = parents.sequence
+        stale.heard = m.net.now
         mine = b.submit(APP, 1, ROOT, b"mine")
         sent_d = []
 
@@ -719,22 +725,30 @@ class OneWayCut(unittest.TestCase):
         names = (ROOT, A, B, C)
         links = ((ROOT, A, 10), (ROOT, B, 10), (A, B, 10), (A, C, 12), (B, C, 8))
         m = Mesh(8, names, links)
-        m.run(12 * m.imin + 3 * P)
-        first = m.preferred(C)
-        self.assertTrue(first in (A, B))
         c = m.b(C)
         table = c.engine.neighbours
-        entry = table.get(first)
-        self.assertTrue(entry.ack_count >= 1)  # presence samples (a forward may be lost)
-        failures = []  # times of the failed samples of first
+        samples = []  # (time, neighbour, ok) of each sample of a link of C
         acked = table.acked
 
         def record(address, ok, *now):
-            if address == first and not ok:
-                failures.append(m.net.now)
+            samples.append((m.net.now, address, ok))
             return acked(address, ok, *now)
 
         table.acked = record
+        presences = []  # (next hop, end) of each frame of C carrying its own presence
+        c_sent = c.engine.sent
+
+        def sent_by_c(sel, counter, now):
+            c_sent(sel, counter, now)
+            if any(x.port == PRESENCE and x.mode == frame.FIRST_HOP for x in sel.messages):
+                presences.append((sel.dest, now + sel.toa_ms))
+
+        c.engine.sent = sent_by_c
+        m.run(12 * m.imin + 3 * P)
+        first = m.preferred(C)
+        self.assertTrue(first in (A, B))
+        entry = table.get(first)
+        self.assertTrue(entry.ack_count >= 1)  # presence samples (a forward may be lost)
         cut = m.net.now
         m.net.medium.cut(C, first)
         etx = []  # (time, ETX of first) at each change, the table read at that time
@@ -755,12 +769,31 @@ class OneWayCut(unittest.TestCase):
         m.run(cut + 20 * P)
         self.assertTrue(left, etx)
         t = left[0]
+        failures = [u for u, a, ok in samples if a == first and not ok and u >= cut]
         # One failed sample per presence (none more after the switch, but a
         # presence whose wait was pending), then the switch.
         self.assertTrue(failures and failures[0] > cut, failures)
         self.assertTrue(len(failures) <= t // (9 * P // 10) + 2, (t, failures))
-        gaps = [b - a for a, b in zip(failures, failures[1:])]
-        self.assertTrue(min(gaps) >= 9 * P // 10 - 100, gaps)
+        # Each failure at the deadline of one presence frame to first (its
+        # end, plus 1.1 periods, plus the relay timeout, §9), of consecutive
+        # frames: their gaps follow the frames' medium access (busy channel,
+        # reply windows), not the presence timer alone.
+        wait = 11 * P // 10 + c.engine.reliable.timeout_ms(first)
+        sent = [(e, e + wait) for h, e in presences if h == first]
+        due = [d for e, d in sent]
+        self.assertTrue(failures[0] in due, (sent, failures))
+        i = due.index(failures[0])
+        self.assertEqual(failures, due[i : i + len(failures)], (sent, failures))
+        # The run starts at the first presence lost at first (its frame ending
+        # after the cut), or earlier (a forward C missed), or at the next one
+        # when the forward of the presence before the cut, matched by origin,
+        # acknowledged both: two successes at once.
+        after = len([e for e, d in sent if e <= cut])  # the first one lost
+        if i > after:
+            e, d = sent[after]
+            oks = [u for u, a, ok in samples if a == first and ok and e < u <= d]
+            both = oks and oks.count(oks[0]) == 2
+            self.assertTrue(i == after + 1 and both, (sent, failures, oks))
         self.assertTrue(failures[-1] <= cut + t + P, (t, failures))
         # Aged out 2.5 periods after the newest failure (the watch's step
         # aside): successes kept, ETX 1 again; high until then.
@@ -1348,7 +1381,9 @@ class FloatAndGround(unittest.TestCase):
         unground = pb._unground
 
         def on_unground(at):
-            floats.append((at, pb.sequence_at, pb.ground_ms(), m.net.now))
+            # G at the advertised rank: the one before the selection of the
+            # same step (which may raise it, a failed sample since).
+            floats.append((at, pb.sequence_at, pb.ground_ms(), m.net.now, pb.rank))
             return unground(at)
 
         pb._unground = on_unground
@@ -1378,8 +1413,8 @@ class FloatAndGround(unittest.TestCase):
         while pb.grounded and m.net.now < start + 8 * P:
             m.run(m.net.now + 100)
         self.assertFalse(pb.grounded)
-        lost, last, g, checked = floats[0]
-        h = min(8, (pb.rank + MIN_HOP - 1) // MIN_HOP)
+        lost, last, g, checked, rank = floats[0]
+        h = min(8, (rank + MIN_HOP - 1) // MIN_HOP)
         self.assertEqual((lost - last, g), ((5 + 2 * h) * P // 2,) * 2)
         self.assertEqual((pb.preferred, pb.detaches, pc.preferred), (A, 0, B))
         # One period ungrounded: B's frames flagged from the check that
@@ -1470,6 +1505,16 @@ class FloatAndGround(unittest.TestCase):
             return fail(slot, msg, reason, hop, now)
 
         b.engine.reliable.fail = watched
+        sent_b = []  # (time, payload) of the application messages in B's frames
+        b_sent = b.engine.sent
+
+        def sent_by_b(sel, counter, now):
+            b_sent(sel, counter, now)
+            for x in sel.messages:
+                if x.port == APP:
+                    sent_b.append((now, bytes(x.payload)))
+
+        b.engine.sent = sent_by_b
         start = m.net.now
 
         def submit(i=0):
@@ -1496,11 +1541,16 @@ class FloatAndGround(unittest.TestCase):
         m.run(lost + 2 * P + 2000)
         late = [x for x in arrivals if x[0] > lost]
         self.assertTrue(late, arrivals[-3:])
-        # Nothing held is delivered once B floats. A late arrival may be C's
-        # retry of a message B forwarded and the root delivered before:
+        # Nothing held is delivered once B floats: B forwards nothing more.
+        # A late arrival may be C's retry of a message B forwarded before:
         # C missed that forward (its passive acknowledgement), and B takes
-        # the retry into its custody again (§12).
-        delivered = set(p for tt, o, port, p in m.root.inbox if port == APP and tt > lost)
+        # the retry into its custody again (§12). The root may deliver such
+        # a forward after the float (on its way when B floated).
+        self.assertEqual([x for x in sent_b if x[0] > lost], [])
+        before = set(p for tt, p in sent_b if tt <= lost)
+        delivered = set(
+            p for tt, o, port, p in m.root.inbox if port == APP and tt > lost and p not in before
+        )
         failed = dict((p, t) for t, p, r in fails)
         for t, p in late:
             self.assertFalse(p in delivered, p)
