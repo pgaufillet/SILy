@@ -230,6 +230,40 @@ class Reset(unittest.TestCase):
         self.assertTrue(t.need_info)
         self.assertEqual(t.resets, 2)
 
+    def test_kept_reset_needing_information_ignores_an_earlier_own_advertisement(self):
+        # An advertisement decided before a reset goes on air in the new
+        # Imin interval; a solicitation then absorbed by the kept reset
+        # still gets its answer.
+        t = _trickle()
+        t.reset(0)
+        self.assertEqual(t.poll(t.send_at), URGENT)
+        now = t.send_at + 1
+        self.assertTrue(t.reset(now))
+        t.transmitted(True)  # the earlier advertisement, on air now
+        self.assertFalse(t.reset(now + 10, need_info=True))
+        self.assertEqual(t.poll(t.send_at), URGENT)
+
+    def test_kept_reset_needing_information_ignores_earlier_port_9_messages(self):
+        t = _trickle()
+        t.reset(0)
+        for _ in range(K):
+            t.heard()
+            t.heard(True)
+        self.assertFalse(t.reset(t.send_at - 2, need_info=True))
+        t.heard()
+        t.heard(True)  # one after it
+        self.assertEqual(t.poll(t.send_at), URGENT)
+        # K port 9 messages after it answer it.
+        t = _trickle()
+        t.reset(0)
+        t.heard()
+        t.heard(True)
+        self.assertFalse(t.reset(t.send_at - 2, need_info=True))
+        for _ in range(K):
+            t.heard()
+            t.heard(True)
+        self.assertEqual(t.poll(t.send_at), 0)
+
     def test_restart_drops_a_pending_advertisement(self):
         t = _trickle()
         t.reset(0)

@@ -25,7 +25,10 @@ builds and queues it (`mesh.dodag`).
 - **Reset** (`reset`): I = Imin and a new interval starts, unless I already
   equals Imin and the advertisement of the current interval is still to come
   (the header and payload are built at transmission, so it carries the new
-  state; restarting would only postpone it: RFC 6206 rule 6). `restart`
+  state; restarting would only postpone it: RFC 6206 rule 6); a kept reset
+  that needs the information forgets the port 9 messages sent and heard
+  before it, which do not answer it (an advertisement decided in the
+  previous interval may go on air just after the reset). `restart`
   always starts a new interval: the poison (`mesh.dodag`) is the
   advertisement of its interval, and one still to come from an earlier
   reset would go out beside it, at rank 255.
@@ -114,6 +117,9 @@ class Trickle:
         if need_info:
             self.need_info = True
         if self.interval == self.imin and self.first and not self.decided:
+            if need_info:  # port 9 messages before the event do not answer it
+                self.info_sent = False
+                self.info_count = 0
             return False
         self._begin(now, self.imin)
         self.first = True
