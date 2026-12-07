@@ -9,18 +9,18 @@ every parent hearing its children.
 
 import unittest
 
+from dodagwatch import Air, Poisons
+
 from mesh.dodag import DodagInfo
-from mesh.frame import FIRST_HOP, RANK_INFINITE, ROOT
+from mesh.frame import RANK_INFINITE, ROOT
 from mesh.link import CW_MIN
-from mesh.neighbours import UNREACH_RUN, silence_ms
+from mesh.neighbours import silence_ms
 from mesh.parents import MIN_HOP, RANK_HYSTERESIS, link_cost
 from mesh.ports import DODAG_INFO, PRESENCE
 from mesh.profile import EU_869
 from mesh.routing import Routing
 from sim.medium import OK
-from sim.medium import Observer as RadioObserver
 from sim.net import Network, Observer
-from sim.trace import decode_frame
 
 _KEY = bytes(range(16))
 INFO = DodagInfo(0, 10, 60, 32, 56, EU_869)
@@ -38,124 +38,6 @@ def _routing(reports, sequence=None, version=0):
         return r
 
     return make
-
-
-class _Air(RadioObserver):
-    """The frames on the medium from now on, in the order they end: (source,
-    start, end, data, {receiver: fate}) each; `opened` decodes one."""
-
-    def __init__(self, medium):
-        self.frames = []
-        self._on_air = {}
-        self._ciphers = {}
-        self._opened = {}
-        medium.observers.append(self)
-
-    def transmitting(self, source, f, start, end, receivers):
-        self._on_air[source] = (f, [r[0] for r in receivers])
-
-    def ended(self, source, start, end, fates):
-        sent = self._on_air.pop(source, None)
-        if sent is not None:
-            self.frames.append((source, start, end, sent[0], dict(zip(sent[1], fates))))
-
-    def opened(self, x):
-        """Return (link destination, messages) of the frame x of `frames`."""
-        key = (x[0], x[1])
-        out = self._opened.get(key)
-        if out is None:
-            rec = {}
-            messages = decode_frame(rec, x[3], (_KEY,), self._ciphers)
-            out = self._opened[key] = (rec.get("d"), messages or [])
-        return out
-
-    def presences(self, x, origin, mode=None):
-        """Return True if the frame x carries a presence report of origin
-        (mode FIRST_HOP: its own, origin the link source)."""
-        for m in self.opened(x)[1]:
-            if m.port != PRESENCE or (mode is not None and m.mode != mode):
-                continue
-            if (x[0] if m.mode == FIRST_HOP else m.origin) == origin:
-                return True
-        return False
-
-    def parent_lost(self, parent, node, at):
-        """Return True if the medium shows that node lost parent at time at
-        (§9 repair table): every frame of parent that ended within the
-        silence limit before at lost at node (hidden terminals, half
-        duplex), or the last `UNREACH_RUN` presences of node before at
-        failed, each lost at parent, or every frame of parent carrying a
-        presence of node from then on lost at node (a relay's forward is its
-        acknowledgement)."""
-        since = at - silence_ms(PERIOD)
-        heard = [x[4].get(node) for x in self.frames if x[0] == parent and since < x[2] <= at]
-        if heard and OK not in heard:
-            return True
-        own = [x for x in self.frames if x[0] == node and x[2] <= at]
-        own = [x for x in own if self.presences(x, node, FIRST_HOP)][-UNREACH_RUN:]
-        if len(own) < UNREACH_RUN:
-            return False
-        for x in own:
-            if x[4].get(parent) == OK:
-                ahead = [y for y in self.frames if y[0] == parent and x[2] <= y[1] and y[2] <= at]
-                forwards = [y[4].get(node) for y in ahead if self.presences(y, node)]
-                if not forwards or OK in forwards:
-                    return False
-        return True
-
-    def journeys(self, origin, start, until):
-        """Return how each presence of origin sent from start on went up the
-        line by until: "root" (a frame carrying it reached the root), "lost"
-        (a frame carrying it was lost at its link destination), "late" (a
-        relay holding it had not forwarded it yet, within the bundling delay
-        of 1.1 presence periods, §9) or "dropped" (held longer)."""
-        out = []
-        sent = [x for x in self.frames if x[0] == origin and start <= x[1] and x[2] <= until]
-        for x in sent:
-            if not self.presences(x, origin, FIRST_HOP):
-                continue
-            while True:
-                hop = self.opened(x)[0]
-                if x[4].get(hop) != OK:
-                    out.append("lost")
-                    break
-                if hop == ROOT:
-                    out.append("root")
-                    break
-                ahead = [y for y in self.frames if y[0] == hop and x[2] <= y[1] and y[2] <= until]
-                ahead = [y for y in ahead if self.presences(y, origin)]
-                if not ahead:
-                    out.append("late" if until - x[2] < PERIOD * 11 // 10 else "dropped")
-                    break
-                x = ahead[0]
-        return out
-
-    def solicitations(self, source, start, until):
-        """Return the fates (by receiver) of the solicitations of source on
-        air from start on, ended by until."""
-        out = []
-        for x in self.frames:
-            if x[0] == source and start <= x[1] and x[2] <= until:
-                msgs = self.opened(x)[1]
-                if any(m.port == DODAG_INFO and not len(m.payload) for m in msgs):
-                    out.append(x[4])
-        return out
-
-
-class _Poisons(Observer):
-    """(time, address) of each poison (detach) of the nodes of a `Line`."""
-
-    def __init__(self, line):
-        self.line = line
-        self.seen = [0] * len(line.nodes)
-        self.log = []
-        line.net.observers.append(self)
-
-    def stepped(self, node, event):
-        for i, b in enumerate(self.line.nodes):
-            if b.routing is not None and b.routing.dodag.counters.poisons != self.seen[i]:
-                self.seen[i] = b.routing.dodag.counters.poisons
-                self.log.append((self.line.net.now, b.name))
 
 
 class Line:
@@ -275,8 +157,8 @@ class Line:
 class Forming(unittest.TestCase):
     def test_forms_and_settles(self):
         line = Line(3)
-        air = _Air(line.net.medium)
-        poisons = _Poisons(line)
+        air = Air(line.net.medium, _KEY, PERIOD)
+        poisons = Poisons(line.net, line.nodes)
         line.run(12 * line.imin)
         self.assertEqual(line.attached(), [True] * 4)
         self.assertEqual([b.routing.parents.preferred for b in line.nodes], [ROOT, A, B, C])
@@ -291,11 +173,11 @@ class Forming(unittest.TestCase):
         beacons = line.port9(line.root) - before[0][0]
         self.assertTrue(10 <= beacons <= 14, beacons)
         # No detach, unless the medium shows the node losing its parent
-        # (`_Air.parent_lost`): A and C, B and D are hidden from each other,
-        # and the frames of a parent at steady state are few (its presence,
-        # with the forwards of its children's, once per period; the root's
-        # beacons). Its subtree then detaches with it, poisoned once, and
-        # they rejoin.
+        # (`dodagwatch.Air.parent_lost`): A and C, B and D are hidden from
+        # each other, and the frames of a parent at steady state are few
+        # (its presence, with the forwards of its children's, once per
+        # period; the root's beacons). Its subtree then detaches with it,
+        # poisoned once, and they rejoin.
         expected = [0] * 4
         if poisons.log:
             at, node = poisons.log[0]
@@ -405,7 +287,7 @@ class LostInformation(unittest.TestCase):
             losing[0] = False
 
         a.engine.sent = sent
-        air = _Air(medium)
+        air = Air(medium, _KEY, PERIOD)
         start = line.net.now
         line.root.routing.dodag.set_version(1, start)
         line.root.node.wake()
@@ -557,7 +439,7 @@ class DetachRejoin(unittest.TestCase):
         b_board = line.nodes[1]
         c, d = line.nodes[2], line.nodes[3]
         lost = line.net.now
-        air = _Air(line.net.medium)
+        air = Air(line.net.medium, _KEY, PERIOD)
         b_board.power_loss(off_ms=4 * PERIOD)
         line.run(lost + 5 * PERIOD // 2 + 3 * line.imin)  # silence limit, poison, hold
         # C lost its only parent: poisoned; D, whose only parent is C, too.

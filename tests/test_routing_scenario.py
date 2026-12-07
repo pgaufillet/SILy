@@ -19,6 +19,8 @@ and C, D; A, B and E): reports lost to collisions are accepted by the design
 
 import unittest
 
+from dodagwatch import Air, Poisons
+
 from mesh import frame
 from mesh.counter import FrameCounter
 from mesh.dodag import DodagInfo
@@ -1043,11 +1045,25 @@ class PoisonLost(unittest.TestCase):
         # Both cut off: detached for good (C heard B's solicitation, or the
         # loop ended at the bound).
         self.assertEqual((m.rank(B), m.rank(C)), (RANK_INFINITE, RANK_INFINITE))
-        # A heard again: both rejoin, consistent.
+        # A heard again: both rejoin, consistent. B or C may then detach
+        # again, its subtree with it, only if the medium shows it losing its
+        # parent (`dodagwatch.Air.parent_lost`): A and C are hidden from
+        # each other, and A's frames are few (its presence, with B's and C's
+        # forwarded, once per period).
+        air = Air(m.net.medium, _KEY, P)
+        back = m.net.now
+        poisons = Poisons(m.net, [m.b(n) for n in (A, B, C)])
         m.net.medium.restore(A, B)
         m.net.medium.restore(B, A)
-        m.run(m.net.now + 3 * P)
-        self.assertEqual([m.preferred(n) for n in (A, B, C)], [ROOT, A, B])
+        m.run(back + 3 * P)
+        expected = [ROOT, A, B]
+        if poisons.log:
+            at, node = poisons.log[0]
+            i = (A, B, C).index(node)
+            if air.parent_lost(expected[i], node, at):
+                expected = expected[:i] + [None] * (3 - i)
+        preferred = [m.preferred(n) for n in (A, B, C)]
+        self.assertEqual(preferred, expected, poisons.log)
         self.assertEqual(m.consistent((A, B, C)), [])
 
 
