@@ -427,7 +427,8 @@ from `make field` and the journal summaries; the boards' clocks by
   node settled on the new version within 0.0–0.4 P (simulator's bound
   2.2 P), no test message failed; one long one (unplugged 107 s), settled
   within 0.7–1.3 P (bound 5.4 P), 9 and 10 test messages failed while the
-  gateway was away, no detach. The reset button reads as a power-on.
+  gateway was away, no detach. The reset button reads as a power-on and,
+  like a power cut, clears the RTC (the boot record carries no time).
 - Repair: in the diamond, the leaf's preferred parent stopped (its
   application stopped from the host, radio in standby); the leaf, with the
   other relay in its parent set, switched to it 14 s later without
@@ -436,7 +437,14 @@ from `make field` and the journal summaries; the boards' clocks by
 - A relay booting while the leaf was attached joined through the leaf
   first (3 hops) for 6 and 52 s, then switched to the gateway it also
   hears: its boot answer window took the leaf, the gateway's frames being
-  dropped at 30 %.
+  dropped at 30 %. One relay heard 2 of the gateway's 4 frames in its
+  window: a link estimate of 50 % made the gateway cost 4 hops against
+  3.75 through the leaf, so the leaf was the better candidate by the
+  rules; it switched when the estimate reached about 75 % and the gain
+  the 1.5-hop threshold. The other had lost the gateway's answer and
+  switched at its next frame. A link estimate from the first few frames
+  is coarse: one lost frame can keep a relay a level deeper for about a
+  minute.
 - Replay baseline of a reused address: a board that had heard, at power-up,
   another board still configured as gateway 0 from an earlier run kept that
   board's frame counter for address 0 in its replay table (RTC memory)
@@ -461,6 +469,16 @@ from `make field` and the journal summaries; the boards' clocks by
   sniffer heard 97.0–98.9 % of the frames each box counts as sent, and 94
   frames with a CRC error out of 1737 headers; 2 foreign frames at
   −114 dBm.
+- Foreign activity for about 14 minutes of the first phase: first busy
+  senses at the gateway and relay 1 with nothing decodable on air, then
+  another SF7 transmitter at −113 to −115 dBm (89 of the sniffer's 94 CRC
+  errors, its 2 foreign frames of 255 bytes, CRC errors at relay 1 and
+  the gateway). Meanwhile the sniffer missed 25 of the network's frames
+  (none, net, outside those minutes), test messages took up to 9.7 s and
+  the slowest replies came; no message was lost. The 5 other CRC errors,
+  at the network's levels, fell in the same minutes. The sniffer counted
+  6796 preambles for 1737 headers: about two false preamble detections a
+  second (estimate; the boards do not journal theirs).
 - Authentication: a board configured with another password for 5 minutes:
   its frames counted as authentication failures (gateway 10), none
   accepted; the leaf's alarm `K` (authentication failures) on the page.
@@ -468,8 +486,14 @@ from `make field` and the journal summaries; the boards' clocks by
 ### Gateway load
 
 - Root's reply turnaround `tr`: median of the minute medians 23.4–23.7 ms
-  per boot (bench 21 ms, slot 52 ms); worst minute p90 84–330 ms, and one
-  minute at 1516 ms during the first phase (not explained yet).
+  per boot (bench 21 ms, slot 52 ms). The 5 replies above 100 ms
+  (151–1516 ms, of about 1000) each came in a record where the root
+  sensed the channel busy: they waited for the channel (the foreign
+  activity above). Without a busy sense the longest was 83 ms (1.8 %
+  above the slot: loop stalls).
+- With the status page polling and without: the same (median 23.6 and
+  23.8 ms, p90 27.4 and 27.2 ms, longest 72 and 83 ms); 7 replies next
+  to a page load (29 KB), longest 42 ms.
 - Page load from a laptop joined to the gateway's access point: the page
   (29.3 KB) in 707 ms, each status poll (2.1 KB) in 182–655 ms with a
   phone's page open too. The web server's longest stretch per boot
@@ -482,10 +506,15 @@ from `make field` and the journal summaries; the boards' clocks by
 - Gateway against NTP: +33.3 and +30.4 ppm over 77 and 36 minutes (the
   laptop's error against NTP in each `host` line, −40 to −98 ms). Nodes
   placed by the gateway's offsets: +17.7 to +39.3 ppm against it.
-- Anchors from the phone's page, against the gateway's RTC set by
-  `make configure`: the page 63–124 ms behind. After the long restart (RTC
-  lost) the page set the gateway's clock 1.5 s behind the laptop (not
-  explained yet).
+- Anchors from the phone's page: 26–206 ms behind NTP (the request's
+  delay, not corrected; the board's drift since `make configure` taken
+  off: it made most of the 63–124 ms first read against the configured
+  RTC). The first sample of a boot becomes the anchor, even over an RTC
+  set by `make configure`: after the long restart (RTC lost) the first
+  poll after the phone re-joined the access point arrived about 1.5 s
+  after the phone stamped it and set the clock 1.5 s behind the laptop,
+  until `make journal`; after the reset button, a poll delayed 2.6 s,
+  above the 2 s jump threshold, moved the anchor until the next poll.
 
 ## 2026-10-19 — simulator speed, host
 
