@@ -38,67 +38,71 @@
 (*   end after the DODAG information owed by each neighbour of the newer   *)
 (*   version (a Trickle reset answers within Imin).                        *)
 (*                                                                         *)
-(* Ranks are in units of one perfect hop (MIN_HOP = 8, parents.py:67);    *)
-(* link costs are whole hops (ETX 1, 2, ... ; margin always good, links    *)
-(* always eligible but the link to the root, Cut and Elig below). Hence    *)
-(* the rank hysteresis of 4 (parents.py:72) never                          *)
-(* holds a change back (every change is >= 8) and the switch threshold 12  *)
-(* (parents.py:71) becomes a gain of 2 hops. MaxRank stands for 254       *)
-(* (parents.py:68), MaxInc for MaxRankIncrease 56 (parents.py:69), both   *)
-(* scaled down. Parent sets are not truncated to 3 members (every node    *)
-(* has at most 3 neighbours).                                              *)
+(* Ranks are in units of one perfect hop (parents.py MIN_HOP = 8); link    *)
+(* costs are whole hops (ETX 1, 2, ... ; margin always good, links always  *)
+(* eligible but the link to the root, Cut and Elig below). Hence the rank  *)
+(* hysteresis of 4 (parents.py RANK_HYSTERESIS) never holds a change back  *)
+(* (every change is >= 8) and the switch threshold 12                      *)
+(* (parents.py SWITCH_THRESHOLD) becomes a gain of 2 hops. MaxRank stands  *)
+(* for 254 (parents.py MAX_COST), MaxInc for MaxRankIncrease 56            *)
+(* (parents.py MAX_RANK_INCREASE), both scaled down. Parent sets are not   *)
+(* truncated to 3 members (every node has at most 3 neighbours).           *)
 (*                                                                         *)
 (* Link cost rises (Rise > 0): the environment raises the                 *)
 (* cost of a link as seen by one node (its ETX after failed samples,       *)
-(* neighbours.py:198, link_cost parents.py:109-112) by one hop at a time, *)
-(* Rise hops overall (CostUp). The node reads the new cost at its next    *)
-(* selection, after the next frame it hears (dodag.py:20-25, 409, 549-557).*)
+(* neighbours.py Neighbour.etx, parents.py link_cost) by one hop at a      *)
+(* time, Rise hops overall (CostUp). The node reads the new cost at its    *)
+(* next selection, after the next frame it hears                           *)
+(* (dodag.py docstring Selection, Dodag._heard, Dodag._routing).           *)
 (* Rise = 0: fixed costs, the earlier configurations.                     *)
 (* Rank test of the candidates other than the preferred parent (Thr):     *)
 (* - "rank" (the code before the fix): strictly below the node's current *)
 (*   rank, the one its last selection set (not necessarily on air yet);   *)
 (* - "air": strictly below the rank carried by the node's last frame;     *)
 (* - "minair": strictly below the lowest of both;                          *)
-(* - "low" (the code, parents.py:204, 211): strictly below L, the lowest *)
-(*   rank of the node since it attached or adopted its version            *)
-(*   (parents.py:381-383), never above its current rank.                  *)
+(* - "low" (the code, parents.py Parents.candidate_cost): strictly below   *)
+(*   L, the lowest rank of the node since it attached or adopted its       *)
+(*   version (parents.py Parents._select), never above its current rank.   *)
 (* IncAdv = TRUE: the idealised limit of "a rank increase is advertised at *)
 (* once": the node's frame with its new rank is the very next step (no    *)
 (* other event anywhere in between). FALSE (the code: a Trickle reset,     *)
-(* dodag.py:576-577, whose advertisement k = 2 frames heard may suppress, *)
-(* trickle.py:11-14): the next frame of the node comes at any later time,  *)
-(* as every Announce; an advertisement sent "at once" through a queue,     *)
-(* carrier sense and duty cycle is the same in this event abstraction.    *)
+(* dodag.py Dodag._apply, whose advertisement k = 2 frames heard may       *)
+(* suppress, trickle.py docstring Suppression): the next frame of the node *)
+(* comes at any later time, as every Announce; an advertisement sent "at   *)
+(* once" through a queue, carrier sense and duty cycle is the same in this *)
+(* event abstraction.                                                      *)
 (*                                                                         *)
 (* DODAG versions (Versions = 2; Versions = 1: one version, as the first  *)
 (* model): versions are 0 and 1, the root issues version 1 once, at any   *)
 (* moment (NewVersion: operator, parameter change or inconsistency; the    *)
 (* policy is not modelled). Every frame carries its sender's version;      *)
-(* frames of rank 255 do not propagate it (dodag.py:378-379). The DODAG    *)
-(* information message (port 9) is carried by Trickle advertisements and  *)
-(* the root beacon only (dio): presence, data and acknowledgement frames   *)
-(* carry the version in their header only. A node adopts a version from   *)
-(* the DODAG information of a neighbour of finite rank: a newer one, or    *)
-(* any other one when detached (dodag.py:436-443, parents.py:207-240);    *)
-(* it then takes parents of that version only, at any rank (L restarts,   *)
-(* the hold and the drops are forgotten), and detaches if there is none.  *)
-(* Candidates have the node's version (parents.py:162). A node hearing a  *)
-(* finite rank frame of a newer version is behind (dodag.py:393-398); one *)
-(* of an older version, or a solicitation, resets its Trickle timer with  *)
-(* a DODAG information owed (owe, dodag.py:390-392, 424-427), as does an  *)
-(* adoption and the root's new version. Data-path validation compares     *)
-(* ranks of the same version only (routing.py:140-148); an upward message *)
-(* of another version is forwarded.                                       *)
+(* frames of rank 255 do not propagate it (dodag.py Dodag._heard). The     *)
+(* DODAG information message (port 9) is carried by Trickle advertisements *)
+(* and the root beacon only (dio): presence, data and acknowledgement      *)
+(* frames carry the version in their header only. A node adopts a version  *)
+(* from the DODAG information of a neighbour of finite rank: a newer one,  *)
+(* or any other one when detached (dodag.py Dodag._on_info,                *)
+(* parents.py Parents.on_new_version); it then takes parents of that       *)
+(* version only, at any rank (L restarts, the hold and the drops are       *)
+(* forgotten), and detaches if there is none. Candidates have the node's   *)
+(* version (parents.py Parents.candidate_cost). A node hearing a finite    *)
+(* rank frame of a newer version is behind (dodag.py Dodag._lag); one of   *)
+(* an older version, or a solicitation, resets its Trickle timer with a    *)
+(* DODAG information owed (owe, dodag.py Dodag._heard, Dodag._on_info), as *)
+(* does an adoption and the root's new version. Data-path validation       *)
+(* compares ranks of the same version only                                 *)
+(* (routing.py Routing.inconsistent); an upward message of another version *)
+(* is forwarded.                                                           *)
 (*                                                                         *)
 (* Frames: each frame of node s carries its rank (header, frame.py) and   *)
 (* updates the entry of every neighbour that hears it, overheard frames   *)
-(* included (link.py:730 before the destination test of link.py:737).     *)
-(* Each neighbour may lose it; losses are bounded overall (MaxLoss) and   *)
-(* per directed link (at most MaxConsec consecutive frames of s lost by   *)
-(* one neighbour). Acks = "atomic": acknowledgements are not frames, may  *)
-(* be lost (counted in MaxLoss only) and update no rank; Acks = "frame":  *)
-(* an explicit acknowledgement is a frame heard by its destination only   *)
-(* (losses counted as for any frame).                                     *)
+(* included (link.py LinkEngine._receive: heard before the destination     *)
+(* test). Each neighbour may lose it; losses are bounded overall (MaxLoss) *)
+(* and per directed link (at most MaxConsec consecutive frames of s lost   *)
+(* by one neighbour). Acks = "atomic": acknowledgements are not frames,    *)
+(* may be lost (counted in MaxLoss only) and update no rank; Acks =        *)
+(* "frame": an explicit acknowledgement is a frame heard by its            *)
+(* destination only (losses counted as for any frame).                     *)
 (*                                                                         *)
 (* Class 1 (reliable.py): each message has one origin; a copy at a node is *)
 (* "q" (queued towards hop), "p" (sent to hop and waiting; acc "pas": the  *)
@@ -122,20 +126,21 @@
 (* - "arrive" (the earlier model): the error of a relay is "sent" and      *)
 (*   reaches the origin once both the failing node and the origin are      *)
 (*   connected to the root (the error travels as class 1 to the root, then *)
-(*   downward, reliable.py:945-993); it never expires, and the direct      *)
+(*   downward, in code since removed); it never expires, and the direct    *)
 (*   error is left out.                                                    *)
 (* - "once" (the code): the relay holding the error (errFrom) chooses its  *)
-(*   path once, at the failure (Reliable._send_error,                      *)
-(*   reliable.py:977-993). To an origin that is a neighbour heard within   *)
-(*   the silence limit (Near, Reliable._near, reliable.py:995-1002):       *)
-(*   link-local ("dir", ErrDirect), heard, or not answered (a dead origin  *)
-(*   or link: its attempts, and the fresh ones while the origin is heard,  *)
-(*   exhausted, reliable.py:731-742) and then upward, the same error,      *)
-(*   never direct again ("upd", reliable.py:961-967). Otherwise upward     *)
+(*   path once, at the failure (reliable.py Reliable._send_error). To an   *)
+(*   origin that is a neighbour heard within the silence limit (Near,      *)
+(*   reliable.py Reliable._near): link-local ("dir", ErrDirect), heard, or *)
+(*   not answered (a dead origin or link: its attempts, and the fresh ones *)
+(*   while the origin is heard, exhausted,                                 *)
+(*   reliable.py Reliable._exhausted) and then upward, the same error,     *)
+(*   never direct again ("upd", code since removed). Otherwise upward      *)
 (*   ("up"). An upward error reaches the origin as under "arrive"; while   *)
-(*   its relay has no route it is held (reliable.py:1017-1018), and its    *)
-(*   own holding (2 periods) may end: it is dropped, never an error about  *)
-(*   an error (reliable.py:930-933, 968; ErrExpire).                       *)
+(*   its relay has no route it is held (reliable.py Reliable.send_own),    *)
+(*   and its own holding (2 periods) may end: it is dropped, never an      *)
+(*   error about an error (reliable.py Reliable._resume_held,              *)
+(*   Reliable.fail; ErrExpire).                                            *)
 (* - "retest" (the remedy): the same, and the relay re-tests the direct    *)
 (*   path while it holds an upward error (ErrRetest) and at the error's    *)
 (*   expiry.                                                               *)
@@ -231,19 +236,19 @@
 (*   AckWindow; scaled to 4, more than one round of attempts); collisions *)
 (*   on a live link never make it ineligible. Failure ageing is not       *)
 (*   modelled: the dead link stays ineligible.                             *)
-(* - "etx" (the code before A: ETX <= 4, neighbours.py:244-246, ETX_MAX     *)
-(*   neighbours.py:71, etx neighbours.py:198-209): every failed sample of  *)
-(*   any node towards the root counts, on a live link too, and INELIG of   *)
-(*   them make the link ineligible; neither a success nor ageing removes  *)
-(*   them. ETX > 4 is p_ack < 1/4 over the last 16 samples (13 failures   *)
-(*   from a full window, 4 on a fresh one), scaled to 4 as for the dead    *)
-(*   link; a success does not remove a failure from the window (it leaves *)
-(*   only 16 samples later, beyond the few transmissions of the model),    *)
-(*   and ageing (neighbours.py:189-194) needs a silence limit since the   *)
-(*   newest failure, which a node failing under sustained load does not   *)
-(*   reach. Pessimistic for the node (it may read its link ineligible a   *)
-(*   little earlier than the code): enough for a witness of the mechanism, *)
-(*   which the simulator shows (ETX 5.3 at a hidden root child).           *)
+(* - "etx" (the code before A: ETX <= 4, neighbours.py Neighbour.eligible, *)
+(*   ETX_MAX, Neighbour.etx): every failed sample of any node towards the  *)
+(*   root counts, on a live link too, and INELIG of them make the link     *)
+(*   ineligible; neither a success nor ageing removes them. ETX > 4 is     *)
+(*   p_ack < 1/4 over the last 16 samples (13 failures from a full window, *)
+(*   4 on a fresh one), scaled to 4 as for the dead link; a success does   *)
+(*   not remove a failure from the window (it leaves only 16 samples       *)
+(*   later, beyond the few transmissions of the model), and ageing         *)
+(*   (neighbours.py Neighbour._age) needs a silence limit since the newest *)
+(*   failure, which a node failing under sustained load does not reach.    *)
+(*   Pessimistic for the node (it may read its link ineligible a little    *)
+(*   earlier than the code): enough for a witness of the mechanism, which  *)
+(*   the simulator shows (ETX 5.3 at a hidden root child).                 *)
 (* - "reach" (remedy A, RPL neighbour unreachability detection style, the  *)
 (*   node's class 1 transmissions to the root as its probes): the link to  *)
 (*   the root no longer uses ETX <= 4; it is unreachable (ineligible) once *)
@@ -427,8 +432,8 @@ CONSTANTS
 NONE == -1
 Root == 0
 INF  == MaxRank + 1        \* rank 255: no route, or poisoned
-SwitchThr == 2             \* 12 / 8 = 1.5 hops: a gain of 2 whole hops (parents.py:297)
-ATTEMPTS == 3              \* reliable.py:107
+SwitchThr == 2             \* 12 / 8 = 1.5 hops: a gain of 2 whole hops (parents.py Parents._select)
+ATTEMPTS == 3              \* reliable.py ATTEMPTS
 LoopCap == 2               \* saturation of the loop formation counter
 \* The link that may die (Cut): CutChild - CutParent, 1 - 0, or a hop-2 node's link to
 \* its preferred parent, relay 1 ("relayup": 2 on the line, 3 on the diamond).
@@ -532,7 +537,7 @@ TrackAir == Thr \in {"air", "minair"}
 \* The answer window is tracked (a real window, or the ghost of RejoinBest).
 Track == Rejoin # "first" \/ Best
 
-\* Poison frames per detach (dodag.py:551-557: once).
+\* Poison frames per detach (dodag.py Dodag._poison: once).
 Poisons == IF Fix5 = "repeat" THEN 2 ELSE 1
 
 \* Shortest path costs: the formed DODAG of the initial state.
@@ -698,20 +703,18 @@ KeepR(R) == [rank |-> R.rank, pref |-> R.pref, low |-> R.low, hold |-> R.hold,
 Keep(k) == KeepR(Rec(k))
 
 (***************************************************************************)
-(* Parent selection (Parents._select, parents.py:328-390).                 *)
-(* Candidate (Parents.candidate_cost, parents.py:196-224): a neighbour     *)
-(* of the node's version (parents.py:205) with a finite rank strictly     *)
-(* below the threshold of Thr, ThrR (the code: L, parents.py:204, 211;   *)
-(* any finite rank when detached;                                          *)
-(* Follow: the preferred parent at any finite rank), heard within 2       *)
-(* periods (an entry), heard after the poison while detached               *)
-(* (parents.py:215), not dropped after failed attempts (parents.py:217),  *)
-(* through an eligible link (parents.py:219; Cut: not made ineligible by   *)
-(* its death),                                                             *)
-(* whose path cost is within the bound min(254, L + 56) (parents.py:      *)
-(* 189-194, 223-224). Behind "keep": the preferred parent moved to a      *)
-(* newer version, heard at a finite rank and not dropped, at the node's   *)
-(* own rank.                                                               *)
+(* Parent selection (parents.py Parents._select).                          *)
+(* Candidate (parents.py Parents.candidate_cost): a neighbour of the       *)
+(* node's version (n.version != version) with a finite rank strictly below *)
+(* the threshold of Thr, ThrR (the code: L, n.rank >= lowest; any finite   *)
+(* rank when detached; Follow: the preferred parent at any finite rank),   *)
+(* heard within 2 periods (an entry), heard after the poison while         *)
+(* detached (n.heard <= self.poisoned_at), not dropped after failed        *)
+(* attempts (self._dropped), through an eligible link (n.eligible; Cut:    *)
+(* not made ineligible by its death), whose path cost is within the bound  *)
+(* min(254, L + 56) (parents.py Parents.bound). Behind "keep": the         *)
+(* preferred parent moved to a newer version, heard at a finite rank and   *)
+(* not dropped, at the node's own rank.                                    *)
 (***************************************************************************)
 BoundR(R) == IF R.low = NONE THEN MaxRank
              ELSE IF R.low + MaxInc < MaxRank THEN R.low + MaxInc ELSE MaxRank
@@ -758,29 +761,30 @@ SelCore(k, V, VV, Dr, Fr, SV, R) ==
         C == {c \in Nbr(k) : cf[c] # NONE}
     IN  IF C = {}
         THEN IF rank[k] = INF THEN KeepR(R)
-             ELSE \* Detach (Parents._detach, parents.py:327-340; Dodag._poison,
-                  \* dodag.py:551-557): rank 255, L and set forgotten, hold.
+             ELSE \* Detach (parents.py Parents._detach; dodag.py Dodag._poison):
+                  \* rank 255, L and set forgotten, hold.
                   [rank |-> INF, pref |-> NONE, low |-> IF Seq = "babel" THEN R.low ELSE NONE,
                    hold |-> TRUE,
                    poisoned |-> TRUE, toSend |-> Poisons, ver |-> R.ver, behind |-> FALSE,
                    win |-> FALSE, sq |-> R.sq, det |-> TRUE, chg |-> TRUE, att |-> FALSE]
         ELSE LET lowest == Min({cf[c] : c \in C})
                  best == Min({c \in C : cf[c] = lowest})
-                 \* the preferred parent stays unless beaten by the threshold (parents.py:293-299)
+                 \* the preferred parent stays unless beaten by the threshold
+                 \* (parents.py Parents._select)
                  ch == IF R.pref \in C /\ cf[R.pref] - cf[best] < SwitchThr
                        THEN R.pref ELSE best
                  r == cf[ch]
                  adv == SV[k][ch] > R.sq                 \* the parent's sequence is newer
              IN  [rank |-> r, pref |-> ch,
                   low |-> IF Seq = "babel" /\ adv THEN r
-                          ELSE IF R.low = NONE \/ r < R.low THEN r ELSE R.low, \* parents.py:317-318
-                  hold |-> FALSE, poisoned |-> FALSE, toSend |-> 0,          \* parents.py:314-316
+                          ELSE IF R.low = NONE \/ r < R.low THEN r ELSE R.low, \* parents.py Parents._select
+                  hold |-> FALSE, poisoned |-> FALSE, toSend |-> 0,          \* parents.py Parents._select
                   ver |-> R.ver, behind |-> R.behind, win |-> R.win,
                   sq |-> IF adv THEN SV[k][ch] ELSE R.sq,
                   det |-> FALSE, chg |-> ch # pref[k], att |-> rank[k] = INF]
 
-\* Selection after an event at k: nothing during the hold (parents.py:275-281); the root
-\* selects nothing; Behind "detach": nothing while behind (dodag.py:508); Rejoin
+\* Selection after an event at k: nothing during the hold (parents.py Parents._select);
+\* the root selects nothing; Behind "detach": nothing while behind (code since removed); Rejoin
 \* "window", "window_rejoin": a detached node selects nothing in its answer window.
 InWindow(R) == Rejoin # "first" /\ R.win /\ R.rank = INF
 
@@ -788,8 +792,8 @@ Sel(k, V, VV, Dr, Fr, SV, R) ==
     IF k = Root \/ R.hold \/ InWindow(R) \/ (Behind = "detach" /\ R.behind) THEN KeepR(R)
     ELSE SelCore(k, V, VV, Dr, Fr, SV, R)
 
-\* Selection after a class 1 drop (Parents.next_parent, parents.py:300-318: recompute
-\* called directly, not through the paused Dodag step).
+\* Selection after a class 1 drop (parents.py Parents.next_parent: recompute called
+\* directly, not through the paused Dodag step).
 SelDrop(k, V, VV, Dr, Fr, SV, R) ==
     IF k = Root \/ R.hold \/ InWindow(R) THEN KeepR(R) ELSE SelCore(k, V, VV, Dr, Fr, SV, R)
 
@@ -802,11 +806,11 @@ WithLate(c2, c) ==
                                    /\ c.acc = "exp" /\ c2.st # "p")]
 
 (***************************************************************************)
-(* Effect of a selection on the queued copies of the node (Routing._changed,*)
-(* routing.py:180-195): after a parent change the copies not waiting      *)
-(* follow the new parent with fresh attempts (TxQueue.redirect,            *)
-(* txqueue.py:508-523); after a detach they are held (Reliable.hold,       *)
-(* reliable.py:629-652). Waiting copies keep their next hop.               *)
+(* Effect of a selection on the queued copies of the node                  *)
+(* (routing.py Routing._changed): after a parent change the copies not     *)
+(* waiting follow the new parent with fresh attempts                       *)
+(* (txqueue.py TxQueue.redirect); after a detach they are held             *)
+(* (reliable.py Reliable.hold). Waiting copies keep their next hop.        *)
 (***************************************************************************)
 ReshapeCore(c, S) ==
     IF c.st = "q" /\ S.det THEN Held
@@ -821,13 +825,14 @@ Reshape(c, S) == WithLate(ReshapeCore(c, S), c)
 (***************************************************************************)
 (* Committing the new routing state S (one record per node) with views V, *)
 (* VV, drops Dr, fresh flags Fr (rows of detaching or attaching nodes      *)
-(* cleared: poisoned_at = now, parents.py:333; cleared at attach,          *)
-(* parents.py:316), owed DODAG information OW, solicitations SO, and the   *)
-(* ghost variables; s, H: the sender of the frame of this step and the     *)
-(* nodes that heard it (NONE, {}: no frame). Answer window (Best): wh      *)
-(* records the nodes heard in the window, rj the rank taken at a rejoin   *)
-(* in it; both restart when the window opens. The sender's frame carries  *)
-(* its rank (air, TrackAir); inc (IncAdv): a rank increase not yet on air. *)
+(* cleared: poisoned_at = now, parents.py Parents._detach; cleared at      *)
+(* attach, parents.py Parents._select), owed DODAG information OW,         *)
+(* solicitations SO, and the ghost variables; s, H: the sender of the      *)
+(* frame of this step and the nodes that heard it (NONE, {}: no frame).    *)
+(* Answer window (Best): wh records the nodes heard in the window, rj the  *)
+(* rank taken at a rejoin in it; both restart when the window opens. The   *)
+(* sender's frame carries its rank (air, TrackAir); inc (IncAdv): a rank   *)
+(* increase not yet on air.                                                *)
 (***************************************************************************)
 CommitH(S, V, VV, Dr, Fr, OW, SO, SV, s, H) ==
     LET NP == [k \in Nodes |-> S[k].pref]
@@ -878,13 +883,13 @@ SoKeep(S) == [k \in Nodes |-> sol[k] /\ S[k].behind]
 (* A frame of s, with header rank rank[s] and version ver[s], carrying a   *)
 (* DODAG information (dio) or not, an Announce of s (ann: a solicitation  *)
 (* when s is behind) or not, heard by H. Receivers update their entry of  *)
-(* s (NeighbourTable.heard, neighbours.py:336-360: rank, version, a new    *)
-(* counter clears a drop, parents.py:352-360), react to its version       *)
-(* (Dodag._heard, dodag.py:373-399; Dodag._on_info, dodag.py:420-445) and *)
-(* select again (dodag.py:505-511), or adopt its version                  *)
-(* (Parents.on_new_version, parents.py:207-240). SS: the sender's own      *)
-(* routing record after the frame, SF its fresh row. sc: the frame carries *)
-(* the sender's root sequence (presence, DODAG information: the frames of  *)
+(* s (neighbours.py NeighbourTable.heard: rank, version, a new counter     *)
+(* clears a drop, parents.py Parents._prune), react to its version         *)
+(* (dodag.py Dodag._heard, Dodag._on_info) and select again                *)
+(* (dodag.py Dodag._routing), or adopt its version                         *)
+(* (parents.py Parents.on_new_version). SS: the sender's own routing       *)
+(* record after the frame, SF its fresh row. sc: the frame carries the     *)
+(* sender's root sequence (presence, DODAG information: the frames of      *)
 (* Announce and HoldEnd; not data nor acknowledgement frames).             *)
 (***************************************************************************)
 Receivers(s) == {k \in Nbr(s) : alive[k] /\ ~Severed(s, k)}
@@ -904,14 +909,14 @@ FrameCounters(s, L, H, extra) ==
 Effect(s, H, dio, SS, SF, ann, sc) ==
     LET fin == rank[s] # INF
         vs == ver[s]
-        \* adoption (dodag.py:440-443): newer, or any other version when detached
+        \* adoption (dodag.py Dodag._on_info): newer, or any other version when detached
         \* (Adopt "fresh": once its hold is over, i.e. heard after its solicitation)
         adopt(k) == /\ Versions > 1 /\ k # Root /\ dio /\ fin
                     /\ \/ rank[k] # INF /\ vs > ver[k]
                        \/ rank[k] = INF /\ vs # ver[k] /\ (Adopt = "any" \/ ~hold[k])
-        \* behind (dodag.py:393-398), attached nodes only
+        \* behind (dodag.py Dodag._lag), attached nodes only
         newer(k) == Versions > 1 /\ k # Root /\ fin /\ vs > ver[k] /\ rank[k] # INF
-        \* Trickle reset with a DODAG information owed (dodag.py:390-392, 424-427)
+        \* Trickle reset with a DODAG information owed (dodag.py Dodag._heard, Dodag._on_info)
         older(k) == Versions > 1 /\ fin /\ vs < ver[k]
         solicit == Versions > 1 /\ ~fin /\ ~SS.hold
         V  == [k \in Nodes |-> IF k \in H THEN [view[k] EXCEPT ![s] = rank[s]] ELSE view[k]]
@@ -968,14 +973,16 @@ HeaderFrame(s, SS, SF, dio, ann) == HeaderFrameP(s, SS, SF, dio, ann, FALSE)
 (***************************************************************************)
 (* Announce: a frame of an alive node without class 1 message.             *)
 (* - attached nodes and the root: presence (reports.py), Trickle           *)
-(*   advertisement with a DODAG information (dodag.py:576-586), at once    *)
-(*   after a rank error (dodag.py:344-357), root beacon (always a DODAG    *)
-(*   information); with one version, dio is irrelevant (always FALSE);     *)
-(* - detached, in the hold, poison due: the poison (dodag.py:493-496);     *)
-(* - detached after the hold: a solicitation, once per presence period    *)
-(*   (dodag.py:512-516). Rank 255 in the header in both cases. With the    *)
-(*   answer window (Track), it opens one; the window (Imin) closes before  *)
-(*   the next solicitation (a presence period later).                      *)
+(*   advertisement with a DODAG information (dodag.py Dodag._advertise),   *)
+(*   at once after a rank error (dodag.py Dodag.rank_error), root beacon   *)
+(*   (always a DODAG information); with one version, dio is irrelevant     *)
+(*   (always FALSE);                                                       *)
+(* - detached, in the hold, poison due: the poison                         *)
+(*   (dodag.py Dodag._routing);                                            *)
+(* - detached after the hold: a solicitation, once per presence period     *)
+(*   (dodag.py Dodag._routing). Rank 255 in the header in both cases. With *)
+(*   the answer window (Track), it opens one; the window (Imin) closes     *)
+(*   before the next solicitation (a presence period later).               *)
 (***************************************************************************)
 DioSet(s) == IF Versions = 1 \/ rank[s] = INF THEN {FALSE}
              ELSE IF s = Root THEN {TRUE} ELSE BOOLEAN
@@ -992,7 +999,7 @@ Announce1(s, dio) ==
 Announce(s) == \E dio \in DioSet(s) : Announce1(s, dio)
 
 (***************************************************************************)
-(* End of the detach hold (dodag.py:506-516).                              *)
+(* End of the detach hold (dodag.py Dodag._routing).                       *)
 (* - code before fix 5 ("none", "repeat"): select at once among the        *)
 (*   neighbours heard after the poison; without candidate, solicit (same   *)
 (*   step).                                                                *)
@@ -1006,8 +1013,8 @@ Announce(s) == \E dio \in DioSet(s) : Announce1(s, dio)
 (***************************************************************************)
 HoldEnd(s) ==
     /\ alive[s] /\ hold[s] /\ toSend[s] = 0
-    \* timing: a poison leaves within 4 slots of its detach (dodag.py:120, 555),
-    \* far less than the 2 Imin hold; every neighbour's first poison is out.
+    \* timing: a poison leaves within 4 slots of its detach (dodag.py DESYNC_SLOTS,
+    \* Dodag._poison), far less than the 2 Imin hold; every neighbour's first poison is out.
     /\ \A k \in Nbr(s) : alive[k] => toSend[k] < Poisons
     /\ LET free == [Keep(s) EXCEPT !.hold = FALSE, !.win = Track]
            S0 == SelCore(s, view, vview, dropped, fresh, sv, Rec(s))
@@ -1022,7 +1029,7 @@ HoldEnd(s) ==
 
 (***************************************************************************)
 (* End of the 2 Imin behind a newer version (Behind "detach",             *)
-(* dodag.py:497-499, 508-511): after its solicitation (sol) and the       *)
+(* code since removed): after its solicitation (sol) and the              *)
 (* answers owed by its newer neighbours (Trickle within Imin), the node   *)
 (* selects among the candidates of its own version.                       *)
 (***************************************************************************)
@@ -1054,7 +1061,7 @@ WindowClose(k) ==
            /\ cp' = [m \in Msgs |-> [cp[m] EXCEPT ![k] = Reshape(cp[m][k], S0)]]
     /\ UNCHANGED <<alive, lost, consec, sub, giver, delivered, err, errFrom, rerr, xv, linkvars>>
 
-\* The root issues a new DODAG version (global repair, Dodag.set_version, dodag.py:359-369):
+\* The root issues a new DODAG version (global repair, dodag.py Dodag.set_version):
 \* Trickle reset with its DODAG information owed.
 NewVersion ==
     /\ Versions > 1 /\ ver[Root] < Versions - 1
@@ -1065,9 +1072,9 @@ NewVersion ==
                    dc, rises, air, inc, linkvars, sq, sv, fl>>
 
 (***************************************************************************)
-(* Silence (parents.py:164, dodag.py:536-549): the entry of a dead        *)
-(* neighbour, or of one whose link to the node is dead (Cut), goes; the    *)
-(* node selects again.                                                     *)
+(* Silence (parents.py Parents.candidate_cost, dodag.py Dodag._watch): the *)
+(* entry of a dead neighbour, or of one whose link to the node is dead     *)
+(* (Cut), goes; the node selects again.                                    *)
 (***************************************************************************)
 Expire(k, c) ==
     /\ alive[k] /\ c \in Nbr(k) /\ (~alive[c] \/ Severed(c, k)) /\ view[k][c] # NONE
@@ -1161,9 +1168,9 @@ CutLink ==
 (***************************************************************************)
 (* Link cost rise (Rise): k's estimate of its link to c rises by one       *)
 (* hop (failed acknowledgement samples, a falling reception ratio:         *)
-(* neighbours.py:198). No selection in this step: the node reads the new   *)
-(* cost at its next selection, after the next frame it hears              *)
-(* (dodag.py:409, 549-557).                                                *)
+(* neighbours.py Neighbour.etx). No selection in this step: the node reads *)
+(* the new cost at its next selection, after the next frame it hears       *)
+(* (dodag.py Dodag._heard, Dodag._routing).                                *)
 (***************************************************************************)
 CostUp(k, c) ==
     /\ rises < Rise /\ k # Root /\ alive[k] /\ c \in Nbr(k)
@@ -1175,8 +1182,8 @@ CostUp(k, c) ==
 (* Class 1.                                                                *)
 (***************************************************************************)
 
-\* Submission by the origin (Reliable.send_own, reliable.py:723-736): queued
-\* towards the preferred parent, held without one.
+\* Submission by the origin (reliable.py Reliable.send_own): queued towards
+\* the preferred parent, held without one.
 Submit(m) ==
     LET o == Orig(m) IN
     /\ ~sub[m] /\ alive[o]
@@ -1186,37 +1193,38 @@ Submit(m) ==
     /\ UNCHANGED <<routing, lost, consec, delivered, err, errFrom, loops, rl, rerr, xv, linkvars>>
 
 (***************************************************************************)
-(* Transmission of copy m by s to its next hop d (Reliable.sent,           *)
-(* reliable.py:404-435), in a frame heard by H.                            *)
-(* Passive acknowledgements (Reliable.overheard, reliable.py:459-471): a   *)
-(* node k whose copy waits for s ("pas") is acknowledged when it overhears *)
-(* this forward; it is not when it is itself the destination (overheard is *)
-(* called only for frames to other nodes, link.py:737-740) nor when it     *)
-(* loses the frame: it then waits for its timeout. The owed explicit       *)
-(* acknowledgement of s is cancelled by the forward (reliable.py:414).     *)
-(* At d (link.py:741-771):                                                 *)
-(* - data-path validation (Routing.inconsistent, routing.py:140-148): the *)
-(*   sender's rank, of d's version, not above d's finite rank is a rank   *)
-(*   error (counted, Trickle reset, advertisement at once); class 1 is     *)
-(*   forwarded anyway (routing.py:160-164); a message of another version  *)
-(*   is not validated and is forwarded;                                    *)
-(* - a duplicate (the duplicate cache, link.py:753-756, or an own message, *)
-(*   routing.py:165-171) is acknowledged and dropped; Fix3 "retake": kept  *)
-(*   as held when it came from another node than the first sender (an own  *)
-(*   message: from anyone); Fix3 "custody": dropped only while d holds a   *)
-(*   copy, otherwise taken as new; Fix3 "refined": a copy of d waiting for *)
-(*   the acknowledgement of s does not count as held (Reliable.holding      *)
-(*   with source, reliable.py:357-378);                                     *)
-(* - otherwise recorded (link.py:761) and queued towards d's preferred     *)
-(*   parent after this frame's selection, or held (link.py:497-537,        *)
-(*   routing.py:180-195);                                                  *)
+(* Transmission of copy m by s to its next hop d                           *)
+(* (reliable.py Reliable.sent), in a frame heard by H.                     *)
+(* Passive acknowledgements (reliable.py Reliable.overheard): a node k     *)
+(* whose copy waits for s ("pas") is acknowledged when it overhears this   *)
+(* forward; it is not when it is itself the destination (overheard is      *)
+(* called only for frames to other nodes, link.py LinkEngine._receive) nor *)
+(* when it loses the frame: it then waits for its timeout. The owed        *)
+(* explicit acknowledgement of s is cancelled by the forward               *)
+(* (reliable.py Reliable.sent).                                            *)
+(* At d (link.py LinkEngine._receive):                                     *)
+(* - data-path validation (routing.py Routing.inconsistent): the sender's  *)
+(*   rank, of d's version, not above d's finite rank is a rank error       *)
+(*   (counted, Trickle reset, advertisement at once); class 1 is forwarded *)
+(*   anyway (routing.py Routing._forward); a message of another version is *)
+(*   not validated and is forwarded;                                       *)
+(* - a duplicate (the duplicate cache, rel.duplicate, or an own message,   *)
+(*   routing.py Routing._forward) is acknowledged and dropped; Fix3        *)
+(*   "retake": kept as held when it came from another node than the first  *)
+(*   sender (an own message: from anyone); Fix3 "custody": dropped only    *)
+(*   while d holds a copy, otherwise taken as new; Fix3 "refined": a copy  *)
+(*   of d waiting for the acknowledgement of s does not count as held      *)
+(*   (reliable.py Reliable.holding with source);                           *)
+(* - otherwise recorded (rel.remember) and queued towards d's preferred    *)
+(*   parent after this frame's selection, or held                          *)
+(*   (link.py LinkEngine.forward, routing.py Routing._changed);            *)
 (* - at the root: delivered (duplicates filtered by its cache).           *)
 (* Acknowledgement: explicit for a duplicate, a message held or delivered *)
-(* (link.py:762-771; the root's batching delay is part of the timeout):    *)
-(* Acks "atomic": at once, unless lost (ackLost); Acks "frame": a later   *)
-(* frame of d ("exp", AckFrame), which may come before or after other     *)
-(* frames of d, or be lost. Passive ("pas") for a message queued by a     *)
-(* relay that had a route (link.py:532).                                  *)
+(* (link.py LinkEngine._receive; the root's batching delay is part of the  *)
+(* timeout): Acks "atomic": at once, unless lost (ackLost); Acks "frame":  *)
+(* a later frame of d ("exp", AckFrame), which may come before or after    *)
+(* other frames of d, or be lost. Passive ("pas") for a message queued by  *)
+(* a relay that had a route (link.py LinkEngine.forward).                  *)
 (* Elig "reachall": a passive acknowledgement heard by k ends k's run of  *)
 (* failed samples towards s (the forward is an acknowledgement of s); a    *)
 (* lost one is a failed sample at k's timeout.                             *)
@@ -1310,14 +1318,14 @@ AckOnAir(h, k, m, lostIt, NC) ==
 (***************************************************************************)
 (* Explicit acknowledgement of k's waiting copy by its hop h: "exp" (the  *)
 (* duplicate, held or delivered case), or owed by a relay that has not     *)
-(* forwarded within half a timeout (Reliable.owe, reliable.py:800-810,     *)
-(* 858-862: queue, duty cycle, the copy held after a detach). It may be   *)
-(* lost (then k times out). Acks "atomic": owed acknowledgements only, and *)
-(* they carry no rank. Acks "frame": the acknowledgement is a frame of h   *)
-(* heard by k: it updates k's entry of h (rank 255 if h is detached; its  *)
-(* version) and k selects again (other neighbours overhearing it are not  *)
+(* forwarded within half a timeout (reliable.py Reliable.owe,              *)
+(* Reliable.tick: queue, duty cycle, the copy held after a detach). It may *)
+(* be lost (then k times out). Acks "atomic": owed acknowledgements only,  *)
+(* and they carry no rank. Acks "frame": the acknowledgement is a frame of *)
+(* h heard by k: it updates k's entry of h (rank 255 if h is detached; its *)
+(* version) and k selects again (other neighbours overhearing it are not   *)
 (* modelled). Elig: an acknowledgement of h heard ends k's run of failed   *)
-(* samples towards h where that link is judged by reachability (the root  *)
+(* samples towards h where that link is judged by reachability (the root   *)
 (* for "reach", "reachetx"; any h for "reachall"); a lost one is a failed  *)
 (* sample at the timeout.                                                  *)
 (***************************************************************************)
@@ -1415,12 +1423,12 @@ ProbeTimeout(k) ==
 ProbeStep(k) == ProbeAnswer(k) \/ ProbeTimeout(k)
 
 (***************************************************************************)
-(* Timeout (Reliable._timeout, reliable.py:534-564): fewer than 3          *)
-(* attempts: retried towards the same hop (txqueue.py:478-493); else the   *)
-(* hop is dropped (Reliable._exhausted, reliable.py:566-579;               *)
-(* Parents.next_parent, parents.py:300-318), the node selects again, and   *)
-(* the copy goes to the new preferred parent with fresh attempts, or is    *)
-(* held (HOLD) when there is none or it is the same.                       *)
+(* Timeout (reliable.py Reliable._timeout): fewer than 3 attempts: retried *)
+(* towards the same hop (txqueue.py TxQueue.retry); else the hop is        *)
+(* dropped (reliable.py Reliable._exhausted;                               *)
+(* parents.py Parents.next_parent), the node selects again, and the copy   *)
+(* goes to the new preferred parent with fresh attempts, or is held (HOLD) *)
+(* when there is none or it is the same.                                   *)
 (* Towards the root (LateAck): "ignore", also while the root's             *)
 (* acknowledgement is on its way, which is lost to the copy; "accept",     *)
 (* also while it is on its way before the last attempt (it becomes late),  *)
@@ -1488,25 +1496,25 @@ Timeout(s, m) ==
                                    ELSE Reshape(cp[mm][s], S[s])]]
     /\ UNCHANGED <<alive, lost, consec, sub, giver, delivered, err, errFrom, rerr, xv, cut, pb>>
 
-\* A held copy resumes once there is a route (Reliable._resume_held, reliable.py:664-689),
-\* and with Seq "babel" once the node is grounded again.
+\* A held copy resumes once there is a route (reliable.py Reliable._resume_held), and with
+\* Seq "babel" once the node is grounded again.
 Resume(s, m) ==
     /\ alive[s] /\ cp[m][s].st = "h" /\ pref[s] # NONE /\ ~fl[s]
     /\ cp' = [cp EXCEPT ![m][s] = WithLate(Queued(pref[s]), cp[m][s])]
     /\ UNCHANGED <<routing, lost, consec, sub, giver, delivered, err, errFrom, loops, rl, rerr, xv,
                    linkvars>>
 
-\* o is a neighbour heard by k within the silence limit (Reliable._near,
-\* reliable.py:995-1002): alive, its entry present (removed for a dead node or over a
-\* dead link only, Expire), fewer than QUIET of its last frames lost in a row by k. A
-\* dead origin is never near (the code may still try it, not answered: the same end).
+\* o is a neighbour heard by k within the silence limit (reliable.py Reliable._near):
+\* alive, its entry present (removed for a dead node or over a dead link only,
+\* Expire), fewer than QUIET of its last frames lost in a row by k. A dead origin is
+\* never near (the code may still try it, not answered: the same end).
 Near(k, o) == alive[o] /\ o \in Nbr(k) /\ view[k][o] # NONE /\ consec[o][k] < QUIET
 
-\* Holding expired without route (Reliable._resume_held, reliable.py:930-933), or
-\* ungrounded (Seq "babel"): failure (Reliable.fail, reliable.py:945-975): the origin's
-\* own message fails to its application, a relay's makes an error (Errors "once",
-\* "retest": direct to an origin near, otherwise upward, Reliable._send_error; "local":
-\* direct to an origin near, otherwise held by the relay, never upward).
+\* Holding expired without route (reliable.py Reliable._resume_held), or ungrounded
+\* (Seq "babel"): failure (reliable.py Reliable.fail): the origin's own message fails
+\* to its application, a relay's makes an error (Errors "once", "retest": direct to an
+\* origin near, otherwise upward, Reliable._send_error; "local": direct to an origin
+\* near, otherwise held by the relay, never upward).
 HoldExpire(s, m) ==
     /\ alive[s] /\ cp[m][s].st = "h" /\ (pref[s] = NONE \/ fl[s])
     \* the owed acknowledgements (half a timeout) precede the holding (2 periods)
@@ -1579,11 +1587,11 @@ Exempt(k, o, m) ==
        \/ consec[o][k] > QUIET
 
 \* The error's own holding (2 periods) ends while its relay has no route ("local": with
-\* a route or without): dropped, never an error about an error (reliable.py:930-933,
-\* 968), within the exception ("drop") or not ("lost"); "retest", "local": sent direct
-\* instead to an origin near. Timing (header): not just after QUIET frames of an origin
-\* alive over a live link were lost by the relay (its next frame comes first, heard or
-\* lost).
+\* a route or without): dropped, never an error about an error
+\* (reliable.py Reliable._resume_held, Reliable.fail), within the exception ("drop") or
+\* not ("lost"); "retest", "local": sent direct instead to an origin near. Timing
+\* (header): not just after QUIET frames of an origin alive over a live link were lost
+\* by the relay (its next frame comes first, heard or lost).
 ErrExpire(m) ==
     LET k == errFrom[m]
         o == Orig(m)

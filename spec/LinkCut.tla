@@ -5,19 +5,21 @@
 (*                                                                         *)
 (* A node R and its only possible parent X (worst case: no other parent to *)
 (* fall back on). X sends a frame every F ticks; R records it in its       *)
-(* neighbour table when it hears it (NeighbourTable.heard: reception       *)
-(* window from the counter gap, time last heard, neighbours.py:292-318).  *)
-(* R sends class 1 frames of M messages through X whenever X is usable:   *)
-(* entry present, heard within Th (parents.py:153), not dropped (parents. *)
-(* py:157), eligible (ETX <= 4, margin assumed good). Each message gives  *)
-(* one acknowledgement sample (reliable.py:405, 413); after 3 failed       *)
-(* attempts X is dropped until a new frame of it is heard (reliable.py:    *)
-(* 416-421, parents.py:216-234, 157). An entry not heard for 4 periods is  *)
-(* removed (neighbours.py:328-348) and starts afresh when heard again.     *)
-(* Attempts are instantaneous at the tick scale (timeouts are seconds);   *)
-(* whether R has class 1 traffic at a given instant is left to the        *)
-(* environment. One sample per frame (one acknowledgement entry covers    *)
-(* every class 1/2 message of a frame): M = 1 in the configurations.      *)
+(* neighbour table when it hears it (neighbours.py NeighbourTable.heard:   *)
+(* reception window from the counter gap, time last heard). R sends class  *)
+(* 1 frames of M messages through X whenever X is usable: entry present,   *)
+(* heard within Th, not dropped (parents.py Parents.candidate_cost),       *)
+(* eligible (ETX <= 4, margin assumed good). Each message gives one        *)
+(* acknowledgement sample (reliable.py Reliable._acknowledged,             *)
+(* Reliable._timeout); after 3 failed attempts X is dropped until a new    *)
+(* frame of it is heard (reliable.py Reliable._exhausted,                  *)
+(* parents.py Parents.next_parent, Parents.candidate_cost). An entry not   *)
+(* heard for 4 periods is removed (neighbours.py NeighbourTable.expire)    *)
+(* and starts afresh when heard again. Attempts are instantaneous at the   *)
+(* tick scale (timeouts are seconds); whether R has class 1 traffic at a   *)
+(* given instant is left to the environment. One sample per frame (one     *)
+(* acknowledgement entry covers every class 1/2 message of a frame): M = 1 *)
+(* in the configurations.                                                  *)
 (*                                                                         *)
 (* Presence (MESH_DESIGN §9 passive acknowledgement, not in the code yet): *)
 (* R sends its presence to X every T ticks while X is its parent (usable) *)
@@ -62,7 +64,7 @@ CONSTANTS
     Presence,   \* BOOLEAN: R's presence feeds the window (passive acknowledgement)
     Bound       \* P3 bound, ticks after the cut
 
-Expiry == 4 * T                       \* EXPIRY_PERIODS, neighbours.py:51
+Expiry == 4 * T                       \* neighbours.py EXPIRY_PERIODS
 
 ASSUME F \in 1..T /\ Th > F /\ NMin >= 1 /\ M \in 1..WINDOW /\ Bound >= 1
 ASSUME Aging \in {"none", "sample", "failure"} /\ AckForget >= 1

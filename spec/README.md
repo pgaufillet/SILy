@@ -1029,14 +1029,15 @@ costs do not rise; with rises, only with the candidates tested against L
 is broken by the first frame of its inconsistent member heard by its child
 in the loop: around a cycle ranks cannot all decrease, so some member's
 parent advertises a rank not below the member's own, and on hearing it the
-member leaves it (candidates must be strictly lower, parents.py:151). With
-at most `MaxConsec` consecutive losses per link the loop survives at most
-`MaxConsec` frames of that parent; that parent has just raised its rank
-(or attached), which resets Trickle and, after a parent change, sends a
-presence at once, so with traffic the loop lasts one forwarding delay
-(data-path validation, advertisement at once), idle at most one Imin per
-heard advertisement and one presence period when Trickle is suppressed.
-`LoopsEnd` and `RanksSettle` check the eventual part.
+member leaves it (candidates must be strictly lower,
+parents.py `Parents.candidate_cost`). With at most `MaxConsec` consecutive
+losses per link the loop survives at most `MaxConsec` frames of that parent;
+that parent has just raised its rank (or attached), which resets Trickle
+and, after a parent change, sends a presence at once, so with traffic the
+loop lasts one forwarding delay (data-path validation, advertisement at
+once), idle at most one Imin per heard advertisement and one presence period
+when Trickle is suppressed. `LoopsEnd` and `RanksSettle` check the eventual
+part.
 
 **Loop bound with rank following.** Following the preferred parent creates
 no loop by itself (no loop with at most one consecutive loss, follow and
@@ -1071,19 +1072,19 @@ How each fix is implemented, what it costs, and the limits accepted.
   already handed the message over makes one duplicate travel the rest of the
   path (filtered by the root). MESH_DESIGN §9 (data-path validation) and §12
   (duplicate cache) describe it.
-- **Code changes for fix 5**: `Dodag._routing` (dodag.py:480-492): at the
-  end of the hold, solicit without selecting; the hold lasts until the
-  solicitation goes on air (`Dodag._sent`), which sets
-  `Parents.poisoned_at` to that instant, so that only neighbours heard after
-  it are candidates (parents.py:155). Cost: one solicitation (≈ 15 B) and the
-  neighbours' answers when a candidate was already heard during the hold;
-  otherwise the solicitation was sent anyway. Rejoin within one Imin after
-  the hold, as the §9 repair table already assumes. In the code every frame
-  of a detached node (acknowledgements, solicitations) carries rank 255 and
-  acts as a poison; the model's frame mode includes its acknowledgements
-  (data retries towards the former parent no longer exist). MESH_DESIGN §9
-  (detach) describes it; the poison is still sent once (a lost one is
-  covered by the solicitation that ends the hold).
+- **Code changes for fix 5**: dodag.py `Dodag._routing`: at the end of the
+  hold, solicit without selecting; the hold lasts until the solicitation
+  goes on air (`Dodag._sent`), which sets `Parents.poisoned_at` to that
+  instant, so that only neighbours heard after it are candidates
+  (parents.py `Parents.candidate_cost`). Cost: one solicitation (≈ 15 B) and
+  the neighbours' answers when a candidate was already heard during the
+  hold; otherwise the solicitation was sent anyway. Rejoin within one Imin
+  after the hold, as the §9 repair table already assumes. In the code every
+  frame of a detached node (acknowledgements, solicitations) carries rank
+  255 and acts as a poison; the model's frame mode includes its
+  acknowledgements (data retries towards the former parent no longer exist).
+  MESH_DESIGN §9 (detach) describes it; the poison is still sent once (a
+  lost one is covered by the solicitation that ends the hold).
 - **Partition**: a relay cut off from the root while holding a class 1
   message fails it after 2 periods; its error is held then dropped (an error
   about an error is never generated): the origin, cut off as well, never
@@ -1092,49 +1093,48 @@ How each fix is implemented, what it costs, and the limits accepted.
   link at all no failure can travel; class 2 recovers it. An origin heard
   again only while the error is held is not told: the remedy re-tests the
   direct path (results, error of a relay).
-- **Code changes for rank following**: `Parents.candidate_cost`
-  (parents.py:162): the rank test `n.rank >= self.rank` does not apply to
-  the preferred parent (`n.address == self.preferred`); its path cost stays
-  bounded by min(254, L + max_increase) (parents.py:172-173), so it leaves
-  the candidates, and the node detaches without another one, only beyond
-  the bound. `_select` needs no change: a followed rise is at least one link
-  cost (≥ 8, above the hysteresis of 4, parents.py:307), the rank increase
-  resets Trickle (`RANK_INCREASED`) and the members not below the new rank
-  leave the set (parents.py:320-323). Cost: a loop formed despite fix 5 (two
-  consecutive losses) is no longer broken by the rank rule but by a switch
-  or by the bound (above). MESH_DESIGN §9 (candidates, bounded rank
-  increase) excepts the preferred parent from the rank test.
-- **Code changes for no detach behind a version**: `Dodag._heard`
-  (dodag.py:393-398) marks the node behind without a 2 Imin limit
-  (`BEHIND_IMIN`, dodag.py:123, and the end of `_behind_until` at
-  dodag.py:497-499 go); `Dodag._routing` (dodag.py:508) no longer pauses the
-  selection while behind; `Parents` gets a behind flag (set by `Dodag`,
-  cleared by `on_new_version` and `_detach`), and `candidate_cost`
-  (parents.py:162) accepts, while behind, the preferred parent whose entry
-  has a newer version (finite rank, heard within the silence limit, not
-  dropped) at the node's own rank (`self.rank`, no comparison across
-  versions); the solicitation (`_ask`, dodag.py:401-407) repeats with a
-  backoff (Imin, doubling, capped at the presence period) until the node
-  adopts. Forwarding across versions is unchanged (routing.py:146).
-- **Code changes for adoption after the hold**: `Dodag._on_info`
-  (dodag.py:441): a detached node adopts another version only when
-  `Parents` is neither in its hold nor waiting for its solicitation
-  (`hold_until is None and not soliciting`); `Parents.on_new_version`
-  (parents.py:223-225) then no longer ends a hold. MESH_DESIGN §9 (loop
-  freedom, across versions) states the rule.
-- **Code changes for the answer window**: `Parents.solicited`
-  (parents.py:225-237) opens a window, `window_until = now + window_ms`
-  (Imin + 8 slots, set by `Dodag._apply_info` beside `hold_ms`), for
-  every solicitation of a detached node that goes on air (`Dodag._sent`,
-  dodag.py:420-429: the one ending the hold, the periodic ones of
-  dodag.py:529-533, the boot one), and only the one ending the hold sets
-  `poisoned_at`; `Parents._select` (parents.py:302-313) returns no event
-  while the node is detached and `now < window_until`, then selects (at a
-  rejoin the lowest path cost wins: `best[0]`, no switch threshold, as
-  now); `Dodag._watch` (dodag.py:553-566) and `_routing` (dodag.py:523-524)
-  wake the selection at `window_until`, as at `hold_until`.
-  `Parents.on_new_version` (parents.py:239-272) keeps the window (its
-  `_select` honours it), so that an adoption in the window waits for its
+- **Code changes for rank following**: parents.py `Parents.candidate_cost`:
+  the rank test `n.rank >= self.rank` does not apply to the preferred parent
+  (`n.address == self.preferred`); its path cost stays bounded by min(254,
+  L + max_increase) (parents.py `Parents.bound`), so it leaves the
+  candidates, and the node detaches without another one, only beyond the
+  bound. `_select` needs no change: a followed rise is at least one link
+  cost (≥ 8, above the hysteresis of 4, parents.py `RANK_HYSTERESIS`), the
+  rank increase resets Trickle (`RANK_INCREASED`) and the members not below
+  the new rank leave the set (parents.py `Parents._select`). Cost: a loop
+  formed despite fix 5 (two consecutive losses) is no longer broken by the
+  rank rule but by a switch or by the bound (above). MESH_DESIGN §9
+  (candidates, bounded rank increase) excepts the preferred parent from the
+  rank test.
+- **Code changes for no detach behind a version**: dodag.py `Dodag._heard`
+  marks the node behind without a 2 Imin limit (dodag.py `BEHIND_IMIN`, and
+  the end of `_behind_until` in `Dodag._routing`, go);
+  dodag.py `Dodag._routing` no longer pauses the selection while behind;
+  `Parents` gets a behind flag (set by `Dodag`, cleared by `on_new_version`
+  and `_detach`), and parents.py `Parents.candidate_cost` accepts, while
+  behind, the preferred parent whose entry has a newer version (finite rank,
+  heard within the silence limit, not dropped) at the node's own rank
+  (`self.rank`, no comparison across versions); the solicitation
+  (dodag.py `Dodag._ask`) repeats with a backoff (Imin, doubling, capped at
+  the presence period) until the node adopts. Forwarding across versions is
+  unchanged (routing.py `Routing.inconsistent`).
+- **Code changes for adoption after the hold**: dodag.py `Dodag._on_info`: a
+  detached node adopts another version only when `Parents` is neither in its
+  hold nor waiting for its solicitation (`hold_until is None and not
+  soliciting`); parents.py `Parents.on_new_version` then no longer ends a
+  hold. MESH_DESIGN §9 (loop freedom, across versions) states the rule.
+- **Code changes for the answer window**: parents.py `Parents.solicited`
+  opens a window, `window_until = now + window_ms` (Imin + 8 slots, set by
+  `Dodag._apply_info` beside `hold_ms`), for every solicitation of a
+  detached node that goes on air (dodag.py `Dodag._sent`: the one ending the
+  hold, the periodic ones of `Dodag._routing`, the boot one), and only the
+  one ending the hold sets `poisoned_at`; parents.py `Parents._select`
+  returns no event while the node is detached and `now < window_until`, then
+  selects (at a rejoin the lowest path cost wins: `best[0]`, no switch
+  threshold, as now); dodag.py `Dodag._watch` and `Dodag._routing` wake the
+  selection at `window_until`, as at `hold_until`.
+  parents.py `Parents.on_new_version` keeps the window (its `_select`
+  honours it), so that an adoption in the window waits for its
   close. At boot the first DODAG information is still adopted at once (the
   parameters), the selection waits for the window of the boot
   solicitation (not modelled: the model has no boot). The rejoin comes at
@@ -1144,16 +1144,16 @@ How each fix is implemented, what it costs, and the limits accepted.
   only by the switch threshold), hence the 8 slots of margin, which the
   detach + rejoin time of MESH_DESIGN §9 includes (detach; Trickle,
   solicitation).
-- **Code changes for the loop after a link cost rise**: `Parents.candidate_cost`
-  (parents.py:204, 211): the rank test of a candidate other than the
-  preferred parent compares with L, ``lowest`` (never above ``rank``;
-  detached, ``lowest`` is None and any finite rank passes, as before);
-  `_select` (parents.py:385-388): the secondary members kept are those
-  below the new ``lowest`` (set at parents.py:381-383), not below
-  ``rank``, so that the set never holds a member the next selection
-  would refuse. No new state, nothing on air, no change to Trickle: the
-  rule holds whatever is suppressed or lost. MESH_DESIGN §9 (bounded rank
-  increase, candidates) states it with L instead of the current rank.
+- **Code changes for the loop after a link cost rise**:
+  parents.py `Parents.candidate_cost`: the rank test of a candidate other
+  than the preferred parent compares with L, ``lowest`` (never above
+  ``rank``; detached, ``lowest`` is None and any finite rank passes, as
+  before); parents.py `Parents._select`: the secondary members kept are
+  those below the new ``lowest`` (set there), not below ``rank``, so that
+  the set never holds a member the next selection would refuse. No new
+  state, nothing on air, no change to Trickle: the rule holds whatever is
+  suppressed or lost. MESH_DESIGN §9 (bounded rank increase, candidates)
+  states it with L instead of the current rank.
   Simulator (`make large RUN="relay-death star 1"`, a diagnostic outside
   the repository): every one of the 31 switches that closed a cycle took a
   neighbour heard at a rank not below the node's L (often two siblings at
@@ -1454,25 +1454,26 @@ frame of link source S as a replay (tag verified, counter ≤ R's baseline
 X for S) sends S a link-local notice (port 11) carrying X and E, the
 lowest counter R rejected from S since its last notice to S (the echo),
 and a board at S raises its next counter to X + MARGIN + 1
-(link.py:1148-1287, `FrameCounter.raise_to`, counter.py:84-99): notifier
-rules N1 (no notice to R's own address), N2 and N3 (backoff per source
-from one presence period to 8, back to one after 8 periods without a
-rejection, at most 1 notice per period), N4 (the notice frame: X read when it goes on
-air, a newer rejection with a lower counter lowering the echo of a queued
-notice, an accepted frame of S dropping it); sender rules J1 (acted upon
-also inside a frame rejected as a replay), J2 (jump only if the next
-counter ≤ X), J3 (no jump past the ceiling: X + MARGIN + 1 at most the
-ceiling), J4 (at most K jumps per boot), J5 (no jump while the own address
-was heard within the silence limit: an accepted frame of that address
-whose counter the board did not send since boot), J7 (acted upon only if
-the board sent E since boot; "sent since boot" excludes the at most K
-ranges jumped over). The code's parameters: MARGIN 65 536, ceiling
-0xC00000, K = 3, backoff 1 to 8 presence periods over 8 sources (back to 1
-after 8 periods without a rejection), 1 notice per presence period
-(link.py:217-222, counter.py:41). The reporting of jumps and the alert
-(J6, J8) are not modelled. Two questions: no storm (no chain where
-handling a notice triggers the mechanism again), no weakening of
-security. Configurations `cfg/CounterNotice_<scenario>_<case>.cfg`.
+(link.py `LinkEngine._notify`, `LinkEngine._notice`;
+counter.py `FrameCounter.raise_to`): notifier rules N1 (no notice to R's own
+address), N2 and N3 (backoff per source from one presence period to 8, back
+to one after 8 periods without a rejection, at most 1 notice per period), N4
+(the notice frame: X read when it goes on air, a newer rejection with a
+lower counter lowering the echo of a queued notice, an accepted frame of S
+dropping it); sender rules J1 (acted upon also inside a frame rejected as a
+replay), J2 (jump only if the next counter ≤ X), J3 (no jump past the
+ceiling: X + MARGIN + 1 at most the ceiling), J4 (at most K jumps per boot),
+J5 (no jump while the own address was heard within the silence limit: an
+accepted frame of that address whose counter the board did not send since
+boot), J7 (acted upon only if the board sent E since boot; "sent since boot"
+excludes the at most K ranges jumped over). The code's parameters: MARGIN
+65 536, ceiling 0xC00000, K = 3, backoff 1 to 8 presence periods over 8
+sources (back to 1 after 8 periods without a rejection), 1 notice per
+presence period (link.py `MARGIN`, `JUMPS`, `NOTIFIED`, `GAP_MAX`, `QUIET`,
+`NOTICES_PER_PERIOD`; counter.py `CEILING`). The reporting of jumps and the
+alert (J6, J8) are not modelled. Two questions: no storm (no chain where
+handling a notice triggers the mechanism again), no weakening of security.
+Configurations `cfg/CounterNotice_<scenario>_<case>.cfg`.
 
 ## Scope and abstractions
 
@@ -1534,31 +1535,30 @@ security. Configurations `cfg/CounterNotice_<scenario>_<case>.cfg`.
   against the lowest echo), counters wrapping, an insider forging data
   frames, a malformed notice (a port 11 message not link-local, in a frame
   to another link destination or shorter than 6 B: counted and ignored,
-  link.py:1260-1262).
+  link.py `LinkEngine._notice`).
 
 ## Known differences with the code
 
 - **Backoff kept across acceptances**: in the model an accepted frame of
   the source reopens the notifier's gate; in the code it drops the
   notice queued to the source and the lowest counter kept, but keeps the
-  backoff (link.py:1030-1031, 1229-1237), whose gap goes back to one
-  presence period only after 8 periods without a rejection from the
-  source (link.py:1187-1190). With a live twin the frames of the twin
-  ahead, accepted, then no longer reopen it: once both twins have spent
-  their K jumps, the notices to the address run at the backoff, one per 8
-  presence periods per notifier hearing both, for as long as both twins
-  live. The model's convergence holds for the code: without a live twin
-  a notifier's baseline for an address rises only on frames of the board
-  at that address, which is then not behind there, and after its jump no
-  rejection of it follows at that notifier; the backoff kept across those
-  acceptances delays no notice the board needs. The model bounds the
-  jumps (`_twin_safe`), not the rate of notices, which it does not
-  distinguish.
+  backoff (link.py `LinkEngine._receive`, `LinkEngine._forget`), whose gap
+  goes back to one presence period only after 8 periods without a rejection
+  from the source (link.py `LinkEngine._notify`). With a live twin the
+  frames of the twin ahead, accepted, then no longer reopen it: once both
+  twins have spent their K jumps, the notices to the address run at the
+  backoff, one per 8 presence periods per notifier hearing both, for as long
+  as both twins live. The model's convergence holds for the code: without a
+  live twin a notifier's baseline for an address rises only on frames of the
+  board at that address, which is then not behind there, and after its jump
+  no rejection of it follows at that notifier; the backoff kept across those
+  acceptances delays no notice the board needs. The model bounds the jumps
+  (`_twin_safe`), not the rate of notices, which it does not distinguish.
 - **A notice dropped too late**: a notice already packed in the frame
   being sent when an accepted frame of its source drops it still goes on
-  air, with the notifier's new baseline (link.py:1239-1248); the model
-  drops it. A genuine notice: the board ahead, the one just accepted,
-  ignores it (J2).
+  air, with the notifier's new baseline (link.py `LinkEngine._drop_notice`);
+  the model drops it. A genuine notice: the board ahead, the one just
+  accepted, ignores it (J2).
 
 ## Properties
 

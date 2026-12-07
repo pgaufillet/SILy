@@ -8,24 +8,26 @@
 (* Sender, one of:                                                         *)
 (* - Timer = "trickle": the root beacon as coded, a Trickle timer at Imax  *)
 (*   (= the presence period T): contiguous intervals of length T, the      *)
-(*   beacon at a random offset in [T/2, T) (trickle.py:171-176, 189-193).  *)
-(*   With Resets, the timer may be reset at any time (a solicitation, an   *)
-(*   older version: dodag.py:376, 407): intervals restart at Imin and      *)
-(*   double up to T (trickle.py:104-119, 160-161); below Imax the          *)
+(*   beacon at a random offset in [T/2, T) (trickle.py Trickle._begin,     *)
+(*   with an Imax branch of Trickle._decide since removed). With Resets,   *)
+(*   the timer may be reset at any time                                    *)
+(*   (a solicitation, an older version: dodag.py Dodag._on_info,           *)
+(*   Dodag._heard): intervals restart at Imin and double up to T           *)
+(*   (trickle.py Trickle.reset, Trickle.poll); below Imax the              *)
 (*   advertisement may be suppressed, when k = 2 frames of the version     *)
-(*   were heard in the interval (trickle.py:184-196), a choice left to the *)
-(*   environment here.                                                     *)
+(*   were heard in the interval (trickle.py Trickle._decide), a choice     *)
+(*   left to the environment here.                                         *)
 (* - Timer = "periodic": a timer re-armed at every firing with T ± 10 %    *)
-(*   (jittered, reports.py:99-102, 474): the presence report as coded, and *)
-(*   the root beacon of fix (1a).                                          *)
+(*   (platform.py jittered, reports.py Reporter._tick): the presence       *)
+(*   report as coded, and the root beacon of fix (1a).                     *)
 (* A frame goes on air up to D ticks after its timer fires (queue, carrier *)
 (* sense, duty cycle); the timer is re-armed from the firing, not from the *)
-(* transmission (reports.py:474).                                          *)
+(* transmission (reports.py Reporter._tick).                               *)
 (*                                                                         *)
 (* Listener: drops the sender when its age reaches Th (strict rule "heard  *)
-(* within Th": candidate iff age < Th, parents.py:153; the drop happens at *)
-(* heard + Th, dodag.py:512-521). The environment loses at most MaxRun     *)
-(* consecutive frames.                                                     *)
+(* within Th": candidate iff age < Th, parents.py Parents.candidate_cost;  *)
+(* the drop happens at heard + Th, dodag.py Dodag._watch). The environment *)
+(* loses at most MaxRun consecutive frames.                                *)
 (*                                                                         *)
 (* Properties (K: number of consecutive losses that must be detected):     *)
 (* - P1 (MaxRun = K - 1): K - 1 consecutive lost frames never make the     *)
@@ -49,7 +51,7 @@ CONSTANTS
     Resets,   \* TRUE: Trickle resets of the sender (Timer = "trickle")
     Imin      \* Trickle Imin, ticks
 
-J == T \div 10                          \* ±10 % (JITTER_PERCENT, reports.py:94)
+J == T \div 10                          \* ±10 % (platform.py JITTER_PERCENT)
 
 Min(a, b) == IF a < b THEN a ELSE b
 Min2(x)   == IF x < T THEN x ELSE T              \* interval doubling capped at Imax
@@ -97,7 +99,7 @@ Fire ==
     /\ UNCHANGED <<age, run, lastRun, lastDropped, ilen, pos, at, decided, first>>
 
 \* --- Sender, Trickle timer (trickle.py) --------------------------------------
-AtImax == ilen = T /\ ~first                       \* trickle.py:98-100
+AtImax == ilen = T /\ ~first                       \* trickle.py Trickle.at_imax
 
 Decide ==
     /\ Timer = "trickle" /\ pos = at /\ ~decided /\ tx = -1
@@ -107,14 +109,14 @@ Decide ==
        ELSE tx' \in {-1} \cup (0..D)               \* sent, or suppressed (k = 2)
     /\ UNCHANGED <<age, run, lastRun, lastDropped, nxt, ilen, pos, at, first>>
 
-IntervalEnd ==                                     \* trickle.py:158-162
+IntervalEnd ==                                     \* trickle.py Trickle.poll
     /\ Timer = "trickle" /\ pos = ilen
     /\ ilen' = Min2(2 * ilen)
     /\ pos' = 0 /\ decided' = FALSE /\ first' = FALSE
-    /\ at' \in (ilen' \div 2)..(ilen' - 1)          \* trickle.py:174-175
+    /\ at' \in (ilen' \div 2)..(ilen' - 1)          \* trickle.py Trickle._begin
     /\ UNCHANGED <<age, run, lastRun, lastDropped, tx, nxt>>
 
-Reset ==                                           \* trickle.py:104-119
+Reset ==                                           \* trickle.py Trickle.reset
     /\ Timer = "trickle" /\ Resets
     /\ ~(ilen = Imin /\ first /\ ~decided)         \* pending Imin decision kept
     /\ ilen' = Imin /\ pos' = 0 /\ first' = TRUE /\ decided' = FALSE
