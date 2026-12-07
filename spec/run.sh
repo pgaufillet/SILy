@@ -6,8 +6,8 @@
 #                         durations.txt is at most QUICK_SECS seconds
 #   spec/run.sh pass      the configurations that must hold
 #   spec/run.sh defects   the configurations that must violate a named
-#                         invariant or property (defects of the current
-#                         design, limits of the choices, non-vacuity witnesses)
+#                         invariant or property (defects of the design before
+#                         a fix, limits of the choices, non-vacuity witnesses)
 #   spec/run.sh NAME...   the named configurations (cfg/NAME.cfg)
 #   spec/run.sh record DIR  merge the durations recorded in DIR (the
 #                         durations.d directory of OUT) into durations.txt

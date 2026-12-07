@@ -388,8 +388,9 @@ Configurations `cfg/DODAG_<graph>_<variant>_<check>.cfg`.
 - **Ranks** in whole hops (MIN_HOP 8 = 1): the hysteresis of 4 never holds a
   change back, the switch threshold 12 is a gain of 2 hops; 254 and
   MaxRankIncrease 56 scaled to `MaxRank` = 6 and `MaxInc` = 3. Links always
-  eligible (no ETX estimation: `AckWindow`/`LinkCut` cover it), except the
-  link to the root (`Cut`, `Elig`, below). Parent sets
+  eligible, except under `Cut` and `Elig` (below): no ETX estimation
+  (`AckWindow` and `LinkCut` cover it only for a relay link judged by
+  ETX, in the code one that is not the node's last candidate). Parent sets
   not truncated to 3 (degree ≤ 3). Link costs are fixed (`Rise = 0`, a
   rank then rises only by a local repair after a relay death, `follow`
   graph) or rise (`Rise` > 0, below): the environment raises a node's
@@ -404,10 +405,19 @@ Configurations `cfg/DODAG_<graph>_<variant>_<check>.cfg`.
   it. The DODAG information message rides on advertisements only (Trickle,
   root beacon: `dio`), not on presence, data or acknowledgement frames; its
   parameters, the regional profile, versions 8 apart and the unconfigured
-  boot state are not modelled. A node adopts the version of a DODAG
-  information from a neighbour of finite rank: a newer one, or any other
-  one when detached; it then takes parents of that version only, at any
-  rank (L, the hold and the drops forgotten). A finite-rank frame of a
+  boot state are not modelled, nor the root's new version at its boot. A
+  node adopts the version of a DODAG information from a neighbour of
+  finite rank: a newer one, or any other one when detached; it then takes
+  parents of that version only, at any rank (L, the hold and the drops
+  forgotten), and detaches if there is none. The code's rule for an
+  attached node differs: it adopts a newer version only from its
+  preferred parent or when `Parents.adoptable` finds a candidate in it;
+  otherwise it stays behind and solicits (`Dodag._on_info`,
+  `Dodag._lag`). A known difference, not modelled: the model adopts any
+  newer information, and in every `Versions = 2` configuration the sender
+  is a candidate in the new version (`Elig = "none"`, `Cut = "none"`,
+  `Rise = 0`, path costs below `MaxRank`), so the code's rule gives the
+  same verdicts there. A finite-rank frame of a
   newer version makes an attached node *behind*; one of an older version,
   a solicitation, an adoption and the root's new version make the node owe
   a DODAG information (`owe`: the Trickle reset), which weak fairness
@@ -464,16 +474,17 @@ Configurations `cfg/DODAG_<graph>_<variant>_<check>.cfg`.
   before this option): the hop is dropped (`Parents.next_parent`), the
   node selects again, the copy goes to the new preferred parent with fresh
   attempts or is held; under the test against L the root is a root
-  child's only candidate, so the drop is a detach. `"keeproot"` (the
-  code): towards the root, while the root is still a candidate apart from
+  child's only candidate, so the drop is a detach. `"keeproot"` (remedy A
+  at the root, the code before A was extended to relays): towards the
+  root, while the root is still a candidate apart from
   drops (heard, i.e. its entry not expired; link eligible; within the
   bound), the copy is queued towards the root again with fresh attempts
   instead; only the silence limit or the link's ineligibility removes the
   root. `"keeplast"`: the
   same for the preferred parent, root or not, when it is the node's last
   candidate (dropping it would detach the node); otherwise the drop.
-  `"keepboth"` (remedy A extended to relays): the root as `"keeproot"`
-  (kept even with other candidates), and the preferred parent as
+  `"keepboth"` (remedy A extended to relays, the code): the root as
+  `"keeproot"` (kept even with other candidates), and the preferred parent as
   `"keeplast"` when it is the node's last candidate. The keep is decided
   at each exhaustion from the state of that moment, never remembered: a
   candidate heard since takes the kept parent's place by the switch
@@ -497,8 +508,8 @@ Configurations `cfg/DODAG_<graph>_<variant>_<check>.cfg`.
   transmissions to the root whose acknowledgement never comes: a timeout
   with no acknowledgement on its way (frame lost at the root, or its
   acknowledgement lost at the node), or a late acknowledgement lost (the
-  failure decided once it is out). Other links stay eligible.
-  `"none"` (every configuration before this option): only node 1's
+  failure decided once it is out). Other links stay eligible, except
+  under `"reachetx"` and `"reachall"`. `"none"` (every configuration before this option): only node 1's
   timeouts towards the root after the death count, and `INELIG` = 4 of
   them make the link ineligible (13 from a full window, `AckWindow`;
   scaled to 4, more than one round of attempts, so that `"keeproot"`
@@ -527,9 +538,11 @@ Configurations `cfg/DODAG_<graph>_<variant>_<check>.cfg`.
   presences) reset the per-link counts. Hence `UNREACH` = `MaxLoss` + 1,
   at least `INELIG` (4 with ≤ 3 losses, as `"none"` on the dead link).
   The root's link cost is unchanged (fixed, `Rise = 0`). `"reachetx"`
-  (the code of A): the root link as `"reach"`, every other link as
+  (remedy A at the root only, the code before A was extended to relays):
+  the root link as `"reach"`, every other link as
   `"etx"` (each failed sample towards a relay counts, `INELIG` of them
-  make the link ineligible). `"reachall"` (A extended to relays): every
+  make the link ineligible). `"reachall"` (A extended to relays, the
+  code's stand-in, below): every
   link as the root's under `"reach"`, ETX ≤ 4 no longer an eligibility
   test; the failed samples are counted per link (`rfail[k][c]`), and every
   acknowledgement of c heard by k ends the run: explicit, late (root
@@ -541,6 +554,20 @@ Configurations `cfg/DODAG_<graph>_<variant>_<check>.cfg`.
   + 1 again keeps every live link reachable. The code's cap of the link
   cost at ETX 4 (cost 32) on the links it judges by reachability (the
   root's, the last candidate's) is outside the model (fixed costs).
+  **The code is none of these modes**: the root link by reachability
+  (`"reach"`), a relay link by ETX ≤ 4 (`"etx"`) except the preferred
+  parent's while it is the node's last candidate, by reachability
+  (`Neighbour.eligible`, `Parents.candidate_cost` with `Parents.last`).
+  `"reachall"` stands in for it, with the same verdicts in the
+  configurations: all but two have `MaxLoss` ≤ 3 < `INELIG`, so a live
+  relay link never reaches `INELIG` failed samples and ETX ≤ 4 never
+  excludes it; the two are `DODAG_line_reachall_relayloss` (4 losses, on
+  the line, where a relay parent is always the last candidate, judged by
+  reachability in the code too) and the switch witness (6 losses, its
+  behaviour at most 3 failed samples per link). On a dead link no
+  acknowledgement ends the run, so the run and the ETX count both reach
+  `UNREACH` = `INELIG` = 4 by the fourth failed sample after the death
+  (the ETX count sooner when failures before it remain).
 - **Presence probe** (`Probe`, with `Acks = "frame"`): `"none"` (every
   configuration before this option): a root child's presence gives no
   sample of its link to the root (the root forwards nothing), so only its
@@ -685,6 +712,14 @@ Configurations `cfg/DODAG_<graph>_<variant>_<check>.cfg`.
   not floating) and the dissolution of a cut-off structure as its nodes
   float. `"babel"` requires
   `Thr = "low"`, one version, acknowledgements as frames and fix 5.
+  **Known limit**: versions are checked only without the sequence
+  (`Seq = "babel"` ⇒ `Versions = 1`), while the code has both: it adopts
+  a version with the sequence of the DODAG information adopted, L
+  restarted (`Parents.on_new_version`, `Parents.adoptable`), and forgets
+  the sequence and L after `FORGET_PERIODS` (50) periods without an
+  advance (`Parents._gates`), safe only through the floating flag (not
+  modelled, above). The `Versions = 2` configurations run with
+  `Seq = "none"`.
 - The relay dies only while it holds no message (dying with an acknowledged
   message is MP5's accepted exception, §12).
 
@@ -821,15 +856,18 @@ Configurations `cfg/DODAG_<graph>_<variant>_<check>.cfg`.
   `"any"` (the code before the fix): at once, ending its hold.
 - No detach behind a version with adoption at once (`Behind = "keep"`,
   `Adopt = "any"`, rejected): the adoption loop below remains.
-- **Answer window** (`Rejoin = "window"`): a solicitation of a detached
-  node (the one ending its hold, then the periodic ones) opens an answer
-  window of one Imin during which the node selects nothing; at its close
+- **Answer window** (`Rejoin = "window"`, the code): a solicitation of a
+  detached node (the one ending its hold, then the periodic ones) opens an
+  answer window of Imin + 8 slots (`WINDOW_SLOTS`) during which the node
+  selects nothing; at its close
   (`WindowClose`, an event: answers may come before or after it) the node
   takes the candidate of lowest path cost heard after the solicitation
   ending its hold (no switch threshold at a rejoin); with none, the first
   candidate heard afterwards. A detached node that adopts another version
   in its window keeps the window and the rejoin rule (candidates heard
-  after the solicitation). `"first"` (the code): selection at every frame
+  after the solicitation). `"first"` (the code before the window, still used by
+  the configurations written since the late root acknowledgements, open
+  points): selection at every frame
   heard, the first candidate is taken. `"window_rejoin"` (rejected): the
   window for the rejoin only, an adoption selects at once. `Best = TRUE`
   tracks the window as ghost variables (`wh`: neighbours heard in it, `rj`:
@@ -838,30 +876,37 @@ Configurations `cfg/DODAG_<graph>_<variant>_<check>.cfg`.
   than the preferred parent must have a rank strictly below `"rank"` (the
   code before the fix: the node's current rank, set by its last selection,
   on air or not), `"air"` (the rank of the node's last frame), `"minair"`
-  (the lowest of both) or `"low"` (**retained**, the code: L, the lowest
-  rank the node has had since it attached or adopted its version, never
-  above its current rank).
+  (the lowest of both) or `"low"` (**retained**, the code: L, the node's
+  lowest rank, never above its current rank; with the root sequence, the
+  code, kept across a detach, restarted by a newer sequence of the
+  preferred parent or an adoption, and forgotten after 50 periods without
+  an advance; without it, the code before remedy C, since the node
+  attached or adopted its version).
   `IncAdv = TRUE` (rejected) is the idealised limit of "a rank increase is
   advertised at once": the node's frame with the new rank is the very next
   step; `FALSE`, the code, leaves it to any later moment (a Trickle
   advertisement or the next presence), which is also what an advertisement
   queued at once is in this event abstraction.
-- **Root kept after exhausted attempts** (`Exhaust = "keeproot"`, the
-  code, with a random retry delay against lockstep retries): the root is
+- **Root kept after exhausted attempts** (`Exhaust = "keeproot"`, remedy
+  A at the root, with a random retry delay against lockstep retries, the
+  code before A was extended to relays): the root is
   not dropped while it is heard and its link eligible; the copy gets fresh
   attempts towards it. `"keeplast"` (variant): the preferred parent, root
   or not, is kept while it is the last candidate. `"keepboth"` (remedy A
   extended to relays, the code): both. `"drop"`: the code
   before.
-- **Root link unreachability** (`Elig = "reach"`, remedy A, the
-  code): the link to the root leaves the candidates only after a
+- **Root link unreachability** (`Elig = "reach"`, remedy A, the code's
+  rule for the root link): the link to the root leaves the candidates only after a
   run of consecutive failed samples with no acknowledgement of the root
   (and, in the code, a silence limit without one), instead of ETX > 4
   (`"etx"`, the code before). `"none"`: the earlier model, ineligible only after
-  the link's death. `"reachetx"`: the code of A, relay links still by
-  ETX ≤ 4. `"reachall"` (A extended to relays): every link by
+  the link's death. `"reachetx"`: remedy A at the root only, relay links
+  still by ETX ≤ 4 (the code before A was extended to relays).
+  `"reachall"` (A extended to relays): every link by
   reachability; the code limits it to the preferred parent while it is
-  the last candidate (open points).
+  the last candidate, the other relay links by ETX ≤ 4, which no mode
+  models: `"reachall"` stands in for it, with the same verdicts in the
+  configurations (*Scope and abstractions*, `Elig`; open points).
 - **Presence probe** (`Probe = "presence"`, the code): an idle root
   child's presence probes its link to the root, the root acknowledging it;
   `"none"`: the code before, only class 1 traffic probing the link.
@@ -885,8 +930,8 @@ Configurations `cfg/DODAG_<graph>_<variant>_<check>.cfg`.
 
 | Item | Result | Configurations |
 |---|---|---|
-| Issue 3, current design | one lost poison suffices: 1 dies, 2 detaches, its poison is lost by 3; 3 sends its message to 2 (held, acknowledged); 2's hold ends and it rejoins through 3 (loop 2→3→2); 2 forwards the message to 3, which drops it as its own looped message and acknowledges: no copy, no error | `DODAG_line_current_MP5`, `DODAG_subtree_current_MP5` |
-| Issue 5, current design | one lost poison: the detached node rejoins through its own child, a loop (line, subtree); with 2 losses, never 2 in a row on a link, the loop forms again in the other direction after the first one is broken, ranks 3 → 4 → 5 (cycling, bounded by MaxRank only) | `DODAG_line_current_loop`, `DODAG_subtree_current_loop`, `DODAG_line_current_cycling` |
+| Issue 3, the design before fix 3 | one lost poison suffices: 1 dies, 2 detaches, its poison is lost by 3; 3 sends its message to 2 (held, acknowledged); 2's hold ends and it rejoins through 3 (loop 2→3→2); 2 forwards the message to 3, which drops it as its own looped message and acknowledges: no copy, no error | `DODAG_line_current_MP5`, `DODAG_subtree_current_MP5` |
+| Issue 5, the design before fix 5 | one lost poison: the detached node rejoins through its own child, a loop (line, subtree); with 2 losses, never 2 in a row on a link, the loop forms again in the other direction after the first one is broken, ranks 3 → 4 → 5 (cycling, bounded by MaxRank only) | `DODAG_line_current_loop`, `DODAG_subtree_current_loop`, `DODAG_line_current_cycling` |
 | Fix 5 (solicit) | with at most 1 consecutive loss per link (2 losses overall): no loop at all, and no silent loss even without fix 3 (line, subtree); 2 consecutive losses (poison and solicitation) let the rejoin loop again: the tolerance is exactly 1 consecutive loss | `DODAG_line_solicit_nocycle`, `DODAG_subtree_solicit_nocycle`, `DODAG_line_solicit_consec2`, `DODAG_line_solicit_MP5` |
 | Fix 5 variant (repeat) | no loop with ≤ 1 consecutive loss, but a silent loss without fix 3: a neighbour heard after the detach and detached since (its own poison lost) is taken as parent, and the message returns to it | `DODAG_line_repeat_nocycle`, `DODAG_line_repeat_MP5` |
 | Fix 3 (custody), atomic acknowledgements | no silent loss, loops included, with up to 2 losses in any pattern (3 on the line with both fixes), alone or with fix 5 | `DODAG_line_custody_MP5`, `DODAG_line_fixed_MP5` |
@@ -894,7 +939,7 @@ Configurations `cfg/DODAG_<graph>_<variant>_<check>.cfg`.
 | Fix 3 refined, acknowledgements as frames | no silent loss (subtree ≤ 2 losses in any pattern; diamond, two messages, ≤ 2; line ≤ 3); with ≤ 1 consecutive loss per link no loop either | `DODAG_*_frame_refined_MP5`, `DODAG_subtree_frame_refined_nocycle` |
 | Fix 3 variant (retake) | silent loss: the copy taken back is later sent to a former loop member whose first sender it is, which drops it as a retransmission | `DODAG_line_retake_MP5` |
 | Both fixes, liveness | MP5Live, LoopsEnd, RanksSettle, MP10Live, CutOffLive hold, atomic (diamond ≤ 2 losses, line without MP5Live) and as frames with the refined rule (diamond ≤ 2, subtree ≤ 1, line without MP5Live) | `DODAG_*_fixed_live`, `DODAG_*_frame_refined_live` |
-| Current design, diamond | liveness holds (local repair only, no detach) | `DODAG_diamond_current_live` |
+| The design before fixes 3 and 5, diamond | liveness holds (local repair only, no detach) | `DODAG_diamond_current_live` |
 | Partition | a relay holding a message when it is cut off fails it after the holding; its error cannot reach the origin, cut off too (accepted as an MP5 exception: with no link, no failure can travel; class 2 recovers it). The error abstracted (`Errors = "arrive"`): the direct error of the code reaches the origin when it is the relay's neighbour (error of a relay, below) | `DODAG_line_partition_MP5Live` |
 | Non-vacuity (frames, refined) | loops form with 2 consecutive losses even with both fixes; messages delivered, errors received, rank errors detected | `DODAG_subtree_frame_witness_*` |
 
@@ -903,13 +948,13 @@ Rank following and DODAG versions, on the code since fixes 3 and 5
 
 | Item | Result | Configurations |
 |---|---|---|
-| Rank following, current design | no loss needed: relay 1 dies, 3 falls back on 2 at rank 3 (link cost 2), 4 (rank 3, only neighbour 3) drops 3, no longer strictly below it, and detaches although 3 stays attached; its subtree follows | `DODAG_follow_current_keep` |
+| Rank following, the design before the fix | no loss needed: relay 1 dies, 3 falls back on 2 at rank 3 (link cost 2), 4 (rank 3, only neighbour 3) drops 3, no longer strictly below it, and detaches although 3 stays attached; its subtree follows | `DODAG_follow_current_keep` |
 | Rank following (fix) | 4 follows 3 (rank 3 → 4); no loop with at most 1 consecutive loss per link, no silent loss with 2 losses in any pattern, no detach while the parent stays attached within the bound (follow, subtree); MP5Live, MP10, LoopsEnd, RanksSettle, RoutesSettle (follow ≤ 2 losses, subtree ≤ 1, line ≤ 2 without MP5Live) | `DODAG_follow_follow_*`, `DODAG_subtree_follow_*`, `DODAG_line_follow_live` |
 | Rank following, loops | with 2 consecutive losses loops still form; the rank rule no longer breaks them (each member follows the other's increase): a loop ends by a switch to a candidate better by the threshold (subtree: 3 to 4) or when a member's path cost exceeds L + MaxInc and it detaches (line: ranks 3 → 6, then 3 detaches) | `DODAG_subtree_follow_witness_loop`, `DODAG_line_follow_witness_bound` |
-| Version lag, current design | 1 loss: the root issues version 1, 1 adopts it from the beacon; 2 hears a presence of 1 in version 1, is behind and solicits; 1's DODAG information (its only one in the 2 Imin, Trickle restarted by the solicitation) is lost; 2 detaches, 3 follows (poison). Without loss no node detaches | `DODAG_line_versions_lag`, `DODAG_line_versions_noloss` |
-| Adoption during the hold, current design (found by TLC) | no loss: 3 adopts version 1 from 1, which dies before 3 hears 2 in version 1; 3 detaches; during its hold its child 4, still in version 0, advertises; 3 adopts version 0 from it (any version when detached, the hold ended) and attaches through its own child (loop 3 → 4 → 3). Without loss the advertisement must fall between the detach and the poison (≤ 4 slots); with the poison lost by 4, anywhere in the 2 Imin hold | `DODAG_diamond_versions_adopt` |
+| Version lag, the design before the fix | 1 loss: the root issues version 1, 1 adopts it from the beacon; 2 hears a presence of 1 in version 1, is behind and solicits; 1's DODAG information (its only one in the 2 Imin, Trickle restarted by the solicitation) is lost; 2 detaches, 3 follows (poison). Without loss no node detaches | `DODAG_line_versions_lag`, `DODAG_line_versions_noloss` |
+| Adoption during the hold, the design before the fix (found by TLC) | no loss: 3 adopts version 1 from 1, which dies before 3 hears 2 in version 1; 3 detaches; during its hold its child 4, still in version 0, advertises; 3 adopts version 0 from it (any version when detached, the hold ended) and attaches through its own child (loop 3 → 4 → 3). Without loss the advertisement must fall between the detach and the poison (≤ 4 slots); with the poison lost by 4, anywhere in the 2 Imin hold | `DODAG_diamond_versions_adopt` |
 | All three fixes, two versions | no node detaches during a global repair (NoLagDetach, KeepParent); no loop with at most 1 consecutive loss per link; no silent loss (line ≤ 2 losses any pattern, diamond with relay death ≤ 1); MP5Live (line), MP10, LoopsEnd, RanksSettle, VersionSettle, RoutesSettle (line ≤ 2 losses, diamond with relay death ≤ 1, no message) | `DODAG_line_keep_*`, `DODAG_diamond_keep_*` |
-| Rejected: no detach behind a version, adoption at once | the adoption loop remains, as in the code (the loss in the trace plays no part) | `DODAG_diamond_keep_adoptany` |
+| Rejected: no detach behind a version, adoption at once | the adoption loop remains, as in the code before the fix (the loss in the trace plays no part) | `DODAG_diamond_keep_adoptany` |
 | Non-vacuity (versions) | a node lags behind the new version attached through a parent of that version, and its class 1 message is taken across versions | `DODAG_line_keep_witness_*` |
 
 Rejoin after the solicitation, on the code since the version fixes (rank
@@ -917,7 +962,7 @@ following, no detach behind a version, adoption after the hold):
 
 | Item | Result | Configurations |
 |---|---|---|
-| Rejoin, current design | no loss: relay 1 dies, 2 detaches and solicits; 4 answers first and 2 rejoins through it (path cost 4); 3 answers in the window (path cost 3), one hop better, below the switch threshold: 2 stays on the worse path | `DODAG_rejoin_current_best` |
+| Rejoin, the design before the answer window | no loss: relay 1 dies, 2 detaches and solicits; 4 answers first and 2 rejoins through it (path cost 4); 3 answers in the window (path cost 3), one hop better, below the switch threshold: 2 stays on the worse path | `DODAG_rejoin_current_best` |
 | Answer window (fix) | the rejoin takes the best candidate heard in the window; no loop with at most 1 consecutive loss per link, no silent loss with 2 losses, no detach while the parent stays attached (rejoin graph, one version; subtree graph); with two versions, adoption in the window included, no loop, no detach behind a version (diamond); MP5Live, MP10, LoopsEnd, RanksSettle, CutOffLive, RoutesSettle (rejoin ≤ 2 losses, subtree ≤ 1), VersionSettle with versions (diamond ≤ 1, no message) | `DODAG_rejoin_window_*`, `DODAG_subtree_window_*`, `DODAG_diamond_window_*` |
 | Rejected: window for the rejoin only | a detached node adopting the new version in its window selects at once: it takes the first answerer of that version (4), and 3 answers after | `DODAG_rejoin_windowrejoin_best` |
 | Non-vacuity (window) | a node rejoins at the close of its window | `DODAG_rejoin_window_witness_rejoin` |
@@ -927,13 +972,15 @@ of cost rise overall:
 
 | Item | Result | Configurations |
 |---|---|---|
-| Loop after a link cost rise, current design | no loss, chain 0-1-2, 4 hops of rise on 1's link to 0: at a frame of 0, 1 reads 2 of them and its rank goes 1 → 3, not put on air; after 2 more, the path through 0 (5) passes the bound L + MaxInc = 4; at the next frame of 0, 1 drops 0 and takes 2, heard at its old rank 2 < 3 (path cost 3): loop 1 → 2 → 1, 2 having heard nothing of 1 since (3 hops: no loop). Siblings, subtree graph, 1 hop of rise and relay 1's death, no loss: 1's rank rises to 2 and goes on air, 2 and 3 follow (rank 3) without sending it; 1 dies and each takes the other, seen at 2 < 3 (loop 2 → 3 → 2), the case seen in the simulator. Fewest hops of rise for a loop without loss with relay 1's death: line 2, follow 3, diamond and rejoin 4 | `DODAG_chain_current_loop`, `DODAG_subtree_current_rise` |
+| Loop after a link cost rise, the design before the test against L | no loss, chain 0-1-2, 4 hops of rise on 1's link to 0: at a frame of 0, 1 reads 2 of them and its rank goes 1 → 3, not put on air; after 2 more, the path through 0 (5) passes the bound L + MaxInc = 4; at the next frame of 0, 1 drops 0 and takes 2, heard at its old rank 2 < 3 (path cost 3): loop 1 → 2 → 1, 2 having heard nothing of 1 since (3 hops: no loop). Siblings, subtree graph, 1 hop of rise and relay 1's death, no loss: 1's rank rises to 2 and goes on air, 2 and 3 follow (rank 3) without sending it; 1 dies and each takes the other, seen at 2 < 3 (loop 2 → 3 → 2), the case seen in the simulator. Fewest hops of rise for a loop without loss with relay 1's death: line 2, follow 3, diamond and rejoin 4 | `DODAG_chain_current_loop`, `DODAG_subtree_current_rise` |
 | Rejected: rank increase advertised at once | in the event model an advertisement queued at once still leaves the window between the increase and its frame: the trace above (1's frame is due, 0's frame comes first). At its idealised limit (`IncAdv`: the frame is the very next step, which no radio gives) no loop without loss, a loop with one loss (the advertisement lost by 2, which keeps rank 2) | `DODAG_chain_current_loop`, `DODAG_chain_advertise_nocycle`, `DODAG_chain_advertise_loss` |
 | Rejected: test against the rank on air, or the lowest of it and the current rank | no loss: 1 puts rank 4 on air, 2 follows (rank 5) but has not sent it; 1 still hears 2 at 2 < 4 and takes it. A child's rank comes from a rank the node sent, but the node may hear an older rank of the child still: the last rank sent bounds nothing | `DODAG_chain_air_loop`, `DODAG_chain_minair_loop` |
 | Retained: test against L | no loop with at most 1 consecutive loss per link: chain, Rise 4, ≤ 2 losses (12 790 states, 7 s); line, relay 1 dies, a message, Rise 2, ≤ 2 losses, also no silent loss and no detach while the parent stays attached (2 986 432 states, 23 min); subtree, relay 1 dies, Rise 1, ≤ 2 losses, also KeepParent (722 276 states, 36 min). No loop without loss, relay 1 dies, Rise 4 (checked once, not kept: line 16 s, diamond 2 min, follow 3 min, rejoin 5 min, subtree 3.6 million states, 50 min). Liveness: MP5Live, MP10, LoopsEnd, RanksSettle, CutOffLive, RoutesSettle on the chain, Rise 4, a message, ≤ 2 losses in any pattern (102 365 states, 9 min); LoopsEnd, RanksSettle, MP10Live, CutOffLive, RoutesSettle on the line, relay 1 dies, a message, Rise 2, ≤ 2 losses in any pattern (879 344 states, 22 min) and on the subtree graph, relay 1 dies, Rise 1, ≤ 1 loss (24 930 states, 2 min). With fixed costs, every earlier `DODAG` configuration run with this test (`Thr = "low"`) keeps its expected outcome: the 35 that hold still hold, the 27 defects and witnesses still fail on the same property (loops after two consecutive losses included: the rule does not cover views older than an attach) | `DODAG_*_low_*` |
 
 Late root acknowledgements, on the code since the test against L (`Thr =
-"low"`):
+"low"`) but with the rejoin at the first candidate (`Rejoin = "first"`,
+as every configuration from here on; the code has the answer window,
+open points):
 
 | Item | Result | Configurations |
 |---|---|---|
@@ -942,8 +989,8 @@ Late root acknowledgements, on the code since the test against L (`Thr =
 | Non-vacuity | a retry goes while the acknowledgement of the earlier transmission is still expected | `DODAG_line_lateack_witness_retry` |
 | Earlier configurations | given `LateAck = "none"`, the earlier model (state count unchanged where compared: 18 839) | the 74 other `DODAG_*` |
 
-Exhausted attempts and link death, on the code since late
-acknowledgements (`LateAck = "accept"`):
+Exhausted attempts and link death, on the rules since late
+acknowledgements (`LateAck = "accept"`, `Rejoin = "first"`):
 
 | Item | Result | Configurations |
 |---|---|---|
@@ -955,8 +1002,8 @@ acknowledgements (`LateAck = "accept"`):
 | Non-vacuity | a copy gets fresh attempts towards the root after its last attempt: after 3 losses (line), or with no loss over the dead link 1 → 0 (diamond) | `DODAG_line_keeproot_witness_fresh`, `DODAG_diamond_keeproot_witness_cutfresh` |
 | Earlier configurations | given `Exhaust = "drop"`, `Cut = "none"`, the earlier model (state counts unchanged where compared: `DODAG_line_lateignore_drop` 13, `DODAG_line_lateack_witness_retry` 10, `DODAG_chain_low_nocycle` 12 790, `DODAG_line_lateack_MP5` 6 307, `DODAG_line_lateack_live` 413) | the 80 other `DODAG_*` |
 
-Eligibility of the link to the root, on the code since the root kept
-(`Exhaust = "keeproot"`, `LateAck = "accept"`):
+Eligibility of the link to the root, on the rules since the root kept
+(`Exhaust = "keeproot"`, `LateAck = "accept"`, `Rejoin = "first"`):
 
 | Item | Result | Configurations |
 |---|---|---|
@@ -969,11 +1016,12 @@ Eligibility of the link to the root, on the code since the root kept
 | Earlier configurations | given `Elig = "none"`, the earlier model (state counts unchanged where compared with one worker: `DODAG_line_drop_rootloss` 727, `DODAG_line_lateignore_drop` 13; with all workers: `DODAG_line_lateack_witness_retry` 10, `DODAG_line_lateack_MP5` 6 307, `DODAG_line_lateack_live` 413, `DODAG_line_keeproot_MP5` 18 669, `DODAG_line_keeproot_live` 1 987, `DODAG_diamond_keeproot_cutuplive` 4 457, `DODAG_line_custody_MP5` 19 706) | the 97 other `DODAG_*` |
 
 Remedy A extended to relays (`Exhaust = "keepboth"`, `Elig =
-"reachall"`), on the code of A (`LateAck = "accept"`):
+"reachall"`, the code's stand-in, *Scope and abstractions*), on the rules
+of remedy A at the root (`LateAck = "accept"`, `Rejoin = "first"`):
 
 | Item | Result | Configurations |
 |---|---|---|
-| Relay dropped after collisions, the code of A (`"keeproot"`, `"reachetx"`) | no death, no dead link, line, 3 losses: 3's three transmissions to relay 2 lost there; 3 drops 2, its only candidate under L, and detaches although 2 is alive, heard, its link live (`LastKept`, 462 states, 3 s): the start of the star collapse in the large-network suite | `DODAG_line_reachetx_relaydrop` |
+| Relay dropped after collisions, remedy A at the root only, the code before its extension (`"keeproot"`, `"reachetx"`) | no death, no dead link, line, 3 losses: 3's three transmissions to relay 2 lost there; 3 drops 2, its only candidate under L, and detaches although 2 is alive, heard, its link live (`LastKept`, 462 states, 3 s): the start of the star collapse in the large-network suite | `DODAG_line_reachetx_relaydrop` |
 | Last candidate kept, relay links by ETX (`"keepboth"`, `"reachetx"`) | line, ≤ 4 losses, ≤ 1 consecutive per link: 3's frames lost at 2 and 2's acknowledgements lost at 3, alternately; after 4 failed samples 3's link to 2 is ineligible and 3 detaches, with no drop (`LastKept`, 35 944 states, 69 s): keeping the relay is not enough while its link is judged by ETX | `DODAG_line_keepbothetx_detach` |
 | Last candidate kept, relay links always eligible (`"keepboth"`, `"reach"`) | line, the link 2 → 1 dead, 2 still hearing 1, no loss: nothing removes 1, 2 retries 3's message towards it for ever (`MP5Decided`, 40 states, 2 s): keeping the last candidate needs a test that a dead uplink fails | `DODAG_line_keepboth_relaycut` |
 | A extended to relays (`"keepboth"`, `"reachall"`) | the budget of the ETX witness (line, ≤ 4 losses, ≤ 1 consecutive): no link unreachable, the root never dropped, `LastKept`, `KeepParent`, `KeepOnlyLast`, no silent loss (36 381 states, 88 s); ≤ 3 losses in any pattern, relay 1 dies: no silent loss, the root never dropped, no live link unreachable, `LastKept`, `KeepOnlyLast` (line: 51 114 states, 22 s; diamond, a message of 4: 19 386 states, 63 s); ≤ 3 losses, ≤ 1 consecutive, relay 1 dies: no loop, no rejoin loop, `KeepParent`, `LastKept`, no live link unreachable (line: 206 281 states, 86 s; diamond, a message of 4: 250 804 states, 10 min, the diamond no-cycle check `"keeplast"` lacked); MP5Live, LoopsEnd, RanksSettle, MP10Live (line, no death, ≤ 3 losses: 1 178 states, 14 s) | `DODAG_line_reachall_relayloss`, `DODAG_*_reachall_MP5`, `DODAG_*_reachall_nocycle`, `DODAG_line_reachall_live` |
@@ -983,22 +1031,25 @@ Remedy A extended to relays (`Exhaust = "keepboth"`, `Elig =
 | Non-vacuity | a copy gets fresh attempts towards a relay after its last attempt: after 3 losses (line, 478 states), or with no loss over the dead uplink 2 → 1 (42 states) | `DODAG_line_reachall_witness_fresh`, `DODAG_line_reachall_witness_relaycutfresh` |
 | Earlier configurations | given `"none"`, `"etx"`, `"reach"` and no relay cut, the earlier model (`rfail` indexed by link, only the root column moves; `KeepParent`'s exception for a link made ineligible over a dead link is reached only with `"reachall"`): state counts unchanged where compared (`DODAG_line_drop_rootloss` 727 and `DODAG_line_lateignore_drop` 13 with one worker; `DODAG_line_lateack_MP5` 6 307, `DODAG_line_lateack_live` 413, `DODAG_line_keeproot_MP5` 18 669, `DODAG_line_keeproot_live` 1 987, `DODAG_diamond_keeproot_cutuplive` 4 457, `DODAG_line_custody_MP5` 19 706, `DODAG_line_reach_MP5` 18 674, `DODAG_line_reach_live` 1 992, `DODAG_diamond_reach_cutuplive` 4 269, `DODAG_line_keeplast_MP5` 7 361, `DODAG_diamond_keeplast_MP5` 12 593, `DODAG_line_reach_nocycle` 84 131, `DODAG_line_reach_rootloss` 52 708); outcomes unchanged for `DODAG_line_etx_detach`, `DODAG_line_etx_rootloss`, `DODAG_line_reach_witness_run`, `DODAG_diamond_reach_witness_cutfresh` | the 111 other `DODAG_*` |
 
-Root sequence with feasibility (remedy C, `Seq = "babel"`), on the code of
-A extended to relays (`Exhaust = "keepboth"`, `Elig = "reachall"`,
-`LateAck = "accept"`), one root sequence increment (`MaxSeq = 1`):
+Root sequence with feasibility (remedy C, `Seq = "babel"`), on the rules
+of A extended to relays (`Exhaust = "keepboth"`, `Elig = "reachall"`,
+`LateAck = "accept"`, `Rejoin = "first"`), one root sequence increment
+(`MaxSeq = 1`):
 
 | Item | Result | Configurations |
 |---|---|---|
-| Rejoin through a stale node, the code (`"none"`, the sequence a ghost) | `star`, relay 1 dies, no loss: 2 drops the silent relay and detaches, its hold ends with its solicitation, 3 answers at rank 2 (its own parent, the dead relay, not yet silent for it) and 2 rejoins through it at rank 3: a rejoin into a part cut off from the root, through a node knowing nothing newer of the root (6 states; 135 states, 2 s). Repeated as each node's silence limit passes, L restarting at each rejoin, it is the rootless DODAG counting up of the simulator's star. `star2`, no loss: relay 2 dies, the uplink 1 → 0 dies, 1's message probes it; after `UNREACH` failed samples 1 leaves the root, detaches, solicits, and rejoins through Node 3, still under the dead relay 2, at rank 4 (16 states; 4 363 states, 7 s): the relay hearing the root directly joins the stale Node | `DODAG_star_reachall_stalerejoin`, `DODAG_star2_reachall_stalerejoin` |
-| Loops on views older than an attach, the code | line, relay 1 dies, 2 losses on one link: 2 detaches, 3 loses both its poison and its solicitation, 2 rejoins through 3 (loop 2 → 3 → 2; 6 states; 127 states, 2 s) | `DODAG_line_reachall_consec2` |
+| Rejoin through a stale node, the code before remedy C (`"none"`, the sequence a ghost) | `star`, relay 1 dies, no loss: 2 drops the silent relay and detaches, its hold ends with its solicitation, 3 answers at rank 2 (its own parent, the dead relay, not yet silent for it) and 2 rejoins through it at rank 3: a rejoin into a part cut off from the root, through a node knowing nothing newer of the root (6 states; 135 states, 2 s). Repeated as each node's silence limit passes, L restarting at each rejoin, it is the rootless DODAG counting up of the simulator's star. `star2`, no loss: relay 2 dies, the uplink 1 → 0 dies, 1's message probes it; after `UNREACH` failed samples 1 leaves the root, detaches, solicits, and rejoins through Node 3, still under the dead relay 2, at rank 4 (16 states; 4 363 states, 7 s): the relay hearing the root directly joins the stale Node | `DODAG_star_reachall_stalerejoin`, `DODAG_star2_reachall_stalerejoin` |
+| Loops on views older than an attach, the code before remedy C | line, relay 1 dies, 2 losses on one link: 2 detaches, 3 loses both its poison and its solicitation, 2 rejoins through 3 (loop 2 → 3 → 2; 6 states; 127 states, 2 s) | `DODAG_line_reachall_consec2` |
 | Remedy C, safety | the losses below in any pattern (no separate bound on consecutive ones), one root sequence increment (`MaxSeq = 1` in every safety configuration): no loop, no rejoin loop, `NoStaleRejoin` (no rejoin from rank 255 through a stale node at the same sequence and below L, a case these graphs do not offer), no silent loss, the root never dropped, no live link unreachable, `LastKept`, `KeepOnlyLast` (and `KeepParent` on line and star). `star`, relay 1 dies, a message of 3, ≤ 2 losses (377 311 states, 4 min 14 s); line, relay 1 dies, a message of 3, ≤ 3 losses (538 462 states, 7 min 10 s); `star2`, relay 2 dies and the uplink 1 → 0 dies, a message of 1, ≤ 1 loss: relay 1 stays detached rather than joining Node 3 at the same sequence (286 352 states, 9 min 11 s); diamond, relay 1 dies, a message of 4, ≤ 1 loss (165 474 states, 7 min 43 s; with ≤ 2 losses stopped after 7 min, beyond the time budget, no violation in the 188 487 states explored) | `DODAG_*_babel_safety`, `DODAG_diamond_babel_MP5` |
 | Remedy C, liveness | line, no death, a message of 3, ≤ 3 losses in any pattern: MP5Live, LoopsEnd, RanksSettle, MP10Live, no live link unreachable (10 244 states, 2 min 43 s); `star`, relay 1 dies, a message of 3, ≤ 1 loss: the message ends delivered or failed (`MP5Decided`, the partition exception), LoopsEnd, RanksSettle, CutOffLive (102 898 states, 10 min); diamond, the uplink 1 → 0 dies, the root sequence incremented without end, a message of 4, no loss: MP5Live, LoopsEnd, RanksSettle, `NoStaleRejoin` (59 758 states, 11 min; renormalisation counts no view of the root, which selects no parent: with its view of 1 over the dead uplink counted, the root stops issuing sequences and the run violates MP5Live, 1 never seeing a sequence newer than its own). With `MaxSeq = 1` (line, `star`) a node ungrounded once the single increment has reached it never grounds again, so MP5Live (`MP5Decided`) holds through its held messages failing; delivery after grounding again is checked only by `DODAG_diamond_babel_cutuplive` (`MaxSeq = 2`) | `DODAG_*_babel_live`, `DODAG_diamond_babel_cutuplive` |
 | Non-vacuity | `star`, no loss: an ungrounded node keeps its parent and holds the message (128 states, 2 s) | `DODAG_star_babel_witness_floathold` |
 | Limits | a cut-off neighbour at the node's sequence and below its L stays feasible (MESH_DESIGN §9: a Node at depth 3 hearing a depth-2 Node cut off with it, a sibling of its parent; no configured graph has one): within one sequence a node moves only below its L, which never rises, so ranks do not count up, and the structure dissolves as its nodes float (G, the floating flag), which this untimed model does not check; a dead parent is feasible by sequence and rank, excluded only by the rejoin rule (neighbours heard after the solicitation); `NoStaleRejoin` checks rejoins from rank 255 only, not parent switches without a detach; a cut-off neighbour with a newer sequence (it heard the dead relay once more) stays feasible at any rank: `NoStaleRejoin` excepts it, at most one such attachment per distinct newer sequence of the cut-off part (the node takes the parent's sequence), ending as that part floats or at a silence limit; the bound of the hold counted from the loss of grounding (a time property) and the floating flag are outside the untimed model, which grounds a node through a floating parent's newer sequence (the design does not, and the hold bound rests on it); `SeqVals` takes in the sequences of dead nodes and the views of dead or cut-off neighbours, never compared again: with a death and `MaxSeq` ≥ 2 the renormalisation stops after at most `MaxSeq` steps and the fairness on `NewSeq` becomes empty (no current configuration is affected; one with a death and `MaxSeq` ≥ 2 would be); with values in 0..`MaxSeq` no node is ever more than `MaxSeq` behind, so wrap-around and the forget rule are not exercised; with `MaxSeq` = 1 the increments run out: a node grounded again only by a newer sequence then fails its held messages (allowed by MP5Live) instead of delivering them, and a relay left detached over its dead uplink at the root's last sequence never sees a newer one from its former child and never rejoins, so its error never travels (`DODAG_diamond_babel_cutuplive` with `MaxSeq` = 1 violates MP5Live; with endless increments, `MaxSeq` = 2, the relay rejoins through 3 once 3's sequence passes its own) | — |
 | Earlier configurations | given `Seq = "none"`, `MaxSeq = 0`, the earlier model: state counts unchanged where compared (`DODAG_line_lateack_MP5` 6 307, `DODAG_line_reach_MP5` 18 674, `DODAG_line_keeplast_MP5` 7 361, `DODAG_line_reachall_MP5` 51 114, `DODAG_line_reachall_live` 1 178, `DODAG_diamond_reachall_cutuplive` 4 897, `DODAG_line_reachall_witness_relaycutfresh` 42, `DODAG_line_keepboth_relaycut` 40, `DODAG_line_solicit_consec2` 127) | the 120 other `DODAG_*` |
 
-Presence probe (`Probe = "presence"`), on the code of A (`Exhaust =
-"keeproot"`, `Elig = "reach"`, `LateAck = "accept"`):
+Presence probe (`Probe = "presence"`), on the rules of remedy A at the
+root (`Exhaust = "keeproot"`, `Elig = "reach"`, `LateAck = "accept"`,
+`Rejoin = "first"`; not yet checked with the code's `"keepboth"`, root
+sequence and local error, open points):
 
 | Item | Result | Configurations |
 |---|---|---|
@@ -1008,9 +1059,9 @@ Presence probe (`Probe = "presence"`), on the code of A (`Exhaust =
 | Tightness of `UNREACH` | line, no death, ≤ 3 losses, ≤ 1 consecutive per link: a run of 3 consecutive failed samples towards the root on a live link, presences included (2 801 states, 7 s): `UNREACH` = `MaxLoss` + 1 stays the smallest safe value | `DODAG_line_probe_witness_run` |
 | Earlier configurations | given `Probe = "none"`, the earlier model: state counts unchanged where compared (`DODAG_diamond_reach_cutup_idle` 202, `DODAG_line_lateack_live` 413, `DODAG_line_reachall_live` 1 178, `DODAG_line_reach_live` 1 992; `DODAG_line_lateack_witness_retry` 10), outcomes unchanged for `DODAG_diamond_keeproot_cutup_idle`, `DODAG_line_solicit_consec2` | the 140 other `DODAG_*` |
 
-Error of a relay (`Errors`), on the code of A extended to relays
-(`Exhaust = "keepboth"`, `Elig = "reachall"`, `LateAck = "accept"`;
-`Seq = "none"`, `Probe = "none"` unless stated), times on an 8-core
+Error of a relay (`Errors`), on the rules of A extended to relays
+(`Exhaust = "keepboth"`, `Elig = "reachall"`, `LateAck = "accept"`,
+`Rejoin = "first"`; `Seq = "none"`, `Probe = "none"` unless stated), times on an 8-core
 laptop with 4 workers (`"local"`: 8 workers alone, or 4 workers with two
 configurations at a time, the time of a suspended laptop left out):
 
@@ -1045,7 +1096,8 @@ rises without the descendants knowing; the rank on air fails because the
 descendants' ranks reach the node later than the node's rank reaches them.
 Cost: a node whose rank has risen above L moves only to a neighbour below
 L, otherwise it follows its parent (to the bound) or detaches and rejoins,
-L restarting. The first local repair after a parent loss is unchanged
+L restarting (since remedy C, L is kept across the detach and restarts
+only at a newer root sequence). The first local repair after a parent loss is unchanged
 when the node was at its lowest rank (its current rank is then L).
 
 **Loop bound (MP11).** With fix 5 and at most one consecutive loss per link
@@ -1105,7 +1157,8 @@ How each fix is implemented, what it costs, and the limits accepted.
   (parents.py `Parents.candidate_cost`). Cost: one solicitation (≈ 15 B) and
   the neighbours' answers when a candidate was already heard during the
   hold; otherwise the solicitation was sent anyway. Rejoin within one Imin
-  after the hold, as the §9 repair table already assumes. In the code every
+  after the hold, as the §9 repair table already assumed (since the answer
+  window, at its close: Imin + 8 slots, below). In the code every
   frame of a detached node (acknowledgements, solicitations) carries rank
   255 and acts as a poison; the model's frame mode includes its
   acknowledgements (data retries towards the former parent no longer exist).
@@ -1173,8 +1226,8 @@ How each fix is implemented, what it costs, and the limits accepted.
 - **Code changes for the loop after a link cost rise**:
   parents.py `Parents.candidate_cost`: the rank test of a candidate other
   than the preferred parent compares with L, ``lowest`` (never above
-  ``rank``; detached, ``lowest`` is None and any finite rank passes, as
-  before); parents.py `Parents._parent_set`: the secondary members kept
+  ``rank``; detached, ``lowest`` was None and any finite rank passed, as
+  before, until remedy C kept ``lowest`` across a detach, below); parents.py `Parents._parent_set`: the secondary members kept
   are those below the new ``lowest`` (set just before, parents.py
   `Parents._take_sequence`), not below ``rank``, so that the set never
   holds a member the next selection would refuse. No new state, nothing on
@@ -1243,7 +1296,8 @@ How each fix is implemented, what it costs, and the limits accepted.
   (tests/test_routing.py).
 - **Code changes for A on relays** (`Exhaust = "keepboth"`, `Elig =
   "reachall"`, implemented with reachability limited to the last
-  candidate): `Parents.next_parent` (parents.py) also returns the
+  candidate; `"reachall"` stands in for it in the model, *Scope and
+  abstractions*): `Parents.next_parent` (parents.py) also returns the
   preferred parent instead of dropping it when it is still a candidate
   apart from the drop and no other neighbour is a candidate
   (`Parents.last`: `LastCand`), decided at each exhaustion, never
@@ -1254,11 +1308,15 @@ How each fix is implemented, what it costs, and the limits accepted.
   (the other candidates first, by the ordinary rule), its link cost
   capped at 32 (`Neighbour.link_etx`). Taking a relay as the preferred
   parent, or the root again, restarts its reachability
-  (`NeighbourTable.restart_reach`, run and acknowledgement time as at the
-  entry's creation), outside the model (no time there; it only postpones
-  the silence limit without acknowledgement, which makes the code's rule
-  stricter than the model's run, as above): a link back after a cut, or left unreachable at
-  ETX ≤ 4, would otherwise be taken by the ETX rule at the rejoin and
+  (`Parents._take_rank` calls `NeighbourTable.restart_reach`: the run
+  reset to 0 and the acknowledgement time to now, as at the entry's
+  creation). The model does not reset the run (`rfail`) when a parent is
+  taken: pessimistic, it may leave a dead link sooner than the code (the
+  failed samples before the parent was taken still count); the
+  acknowledgement time only postpones the silence limit without
+  acknowledgement, which makes the code's rule stricter than the model's
+  run (as above). The restart is needed: a link back after a cut, or
+  left unreachable at ETX ≤ 4, would otherwise be taken by the ETX rule at the rejoin and
   left at the next selection, before its first probe is acknowledged
   (`make seeds`: `AdoptionDuringTheHold` on 4 of 24 shifts; requiring
   reachability on every link instead fails `AdoptionDuringTheHold` and
@@ -1338,8 +1396,9 @@ How each fix is implemented, what it costs, and the limits accepted.
   an advance (`FloatAndGround`).
 - **Abstractions to keep in mind**: no timing bound is checked (events
   only); losses bounded by counts, not probabilities; errors not routed;
-  two versions only, issued once, Trickle suppression and the DODAG
-  information parameters left out; whole-hop link costs (no count-up
+  two versions only, issued once and checked without the root sequence,
+  Trickle suppression and the DODAG information parameters left out;
+  the code's link judgement by its stand-in `"reachall"`; whole-hop link costs (no count-up
   through hysteresis or fractional ETX; cost rises in whole hops, only
   with `Rise` > 0, never falling back); acknowledgement frames heard by their
   destination only; liveness with acknowledgements as frames checked on the
@@ -1349,6 +1408,24 @@ How each fix is implemented, what it costs, and the limits accepted.
 
 ## Open points
 
+- **The code's whole combination**: no configuration checks it
+  (refined custody, solicitation, acknowledgements as frames, rank
+  following, no detach behind a version, adoption after the hold,
+  `Rejoin = "window"`, `Thr = "low"`, `LateAck = "accept"`, `Exhaust =
+  "keepboth"`, `Elig = "reachall"` as its stand-in, `Seq = "babel"`
+  with one version, `Probe = "presence"`, `Errors = "local"`). The
+  configurations written as the code after the test against L, from the
+  late root acknowledgements on, use `Rejoin = "first"`, while the code
+  has the answer window; `"first"` does not cover it (in the window a detached
+  node may know a candidate it does not take yet, and an adoption keeps
+  the window and the poison time). The `Versions = 2` configurations
+  check older settings (`Thr = "rank"`, `LateAck = "none"`, `Exhaust =
+  "drop"`, `Elig = "none"`, `Seq = "none"`). The presence probe is
+  checked only with `"keeproot"` and `"reach"` (with `"keepboth"`,
+  `"reachall"` and the local error, `DODAG_diamond_errlocal_probe` is not
+  yet run). Planned: the adoption gate of an attached node in the model
+  (*Scope and abstractions*, versions), and a set of configurations with
+  the code's combination (line, diamond, star).
 - **Remedy A in the code** (`Elig = "reach"`): implemented
   (`neighbours.py` `Neighbour.reachable`, `eligible`, `link_etx`,
   `NeighbourTable.answered`; `reliable.py` `on_ack`; `parents.py`
@@ -1385,7 +1462,8 @@ How each fix is implemented, what it costs, and the limits accepted.
   candidate under L) and MP12's quality preference elsewhere. Between
   `"reachetx"` and `"reachall"`: the root and the last candidate as under
   `"reachall"`, the other links as under `"reachetx"`; the model does not
-  tell them apart (fixed costs; one candidate on the line). Measured on
+  tell them apart (fixed costs; one candidate on the line), and
+  `"reachall"` stands in for the code (*Scope and abstractions*). Measured on
   `forming star 1` (`make large`): no hop-2 Node detaches at 273 s any
   more (their relay 0101 kept). 0101's queue fills from 280 s (64/64,
   refusing, so unacknowledged) and it hears no root frame from 270 s (the
@@ -1395,11 +1473,11 @@ How each fix is implemented, what it costs, and the limits accepted.
   (silent for a silence limit); its poison detaches every Node at 350 s.
   The same again at 453 s. Each time the network re-forms through 0101
   within 35 s, without loop: every message delivered (283 of 289, 6
-  refused), the run passes, where the code of A lost 25 messages
+  refused), the run passes, where the code with A at the root only lost 25 messages
   silently (rootless DODAG, 4 loops). The collapse still starts (the root
   drowned at the hidden root child), remedy C (rootless DODAG) stays open
   for the other seeds. Cost measured on `relay-death star-domain` (3 of 3
-  seeds fail, all passed on the code of A): after the relay's death the
+  seeds fail, all passed with A at the root only): after the relay's death the
   Nodes, cut off from the root, form a rootless DODAG where two Nodes
   are each other's preferred parent and last candidate; kept after their
   exhausted attempts (full queues refusing), the loop lasts until the
