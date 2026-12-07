@@ -1101,9 +1101,9 @@ How each fix is implemented, what it costs, and the limits accepted.
   bound. `_select` needs no change: a followed rise is at least one link
   cost (≥ 8, above the hysteresis of 4, parents.py `RANK_HYSTERESIS`), the
   rank increase resets Trickle (`RANK_INCREASED`) and the members not below
-  the new rank leave the set (parents.py `Parents._select`). Cost: a loop
-  formed despite fix 5 (two consecutive losses) is no longer broken by the
-  rank rule but by a switch or by the bound (above). MESH_DESIGN §9
+  the new rank leave the set (parents.py `Parents._parent_set`). Cost: a
+  loop formed despite fix 5 (two consecutive losses) is no longer broken by
+  the rank rule but by a switch or by the bound (above). MESH_DESIGN §9
   (candidates, bounded rank increase) excepts the preferred parent from the
   rank test.
 - **Code changes for no detach behind a version**: dodag.py `Dodag._heard`
@@ -1129,10 +1129,10 @@ How each fix is implemented, what it costs, and the limits accepted.
   detached node that goes on air (dodag.py `Dodag._sent`: the one ending the
   hold, the periodic ones of `Dodag._routing`, the boot one), and only the
   one ending the hold sets `poisoned_at`; parents.py `Parents._select`
-  returns no event while the node is detached and `now < window_until`, then
-  selects (at a rejoin the lowest path cost wins: `best[0]`, no switch
-  threshold, as now); dodag.py `Dodag._watch` and `Dodag._routing` wake the
-  selection at `window_until`, as at `hold_until`.
+  returns no event while the node is detached and `now < window_until`
+  (`Parents._gates`), then selects (at a rejoin the lowest path cost wins:
+  `best[0]`, no switch threshold, as now); dodag.py `Dodag._watch` and
+  `Dodag._routing` wake the selection at `window_until`, as at `hold_until`.
   parents.py `Parents.on_new_version` keeps the window (its `_select`
   honours it), so that an adoption in the window waits for its
   close. At boot the first DODAG information is still adopted at once (the
@@ -1148,12 +1148,13 @@ How each fix is implemented, what it costs, and the limits accepted.
   parents.py `Parents.candidate_cost`: the rank test of a candidate other
   than the preferred parent compares with L, ``lowest`` (never above
   ``rank``; detached, ``lowest`` is None and any finite rank passes, as
-  before); parents.py `Parents._select`: the secondary members kept are
-  those below the new ``lowest`` (set there), not below ``rank``, so that
-  the set never holds a member the next selection would refuse. No new
-  state, nothing on air, no change to Trickle: the rule holds whatever is
-  suppressed or lost. MESH_DESIGN §9 (bounded rank increase, candidates)
-  states it with L instead of the current rank.
+  before); parents.py `Parents._parent_set`: the secondary members kept
+  are those below the new ``lowest`` (set just before, parents.py
+  `Parents._take_sequence`), not below ``rank``, so that the set never
+  holds a member the next selection would refuse. No new state, nothing on
+  air, no change to Trickle: the rule holds whatever is suppressed or lost.
+  MESH_DESIGN §9 (bounded rank increase, candidates) states it with L
+  instead of the current rank.
   Simulator (`make large RUN="relay-death star 1"`, a diagnostic outside
   the repository): every one of the 31 switches that closed a cycle took a
   neighbour heard at a rank not below the node's L (often two siblings at

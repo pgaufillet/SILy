@@ -62,7 +62,8 @@
 (* - "minair": strictly below the lowest of both;                          *)
 (* - "low" (the code, parents.py Parents.candidate_cost): strictly below   *)
 (*   L, the lowest rank of the node since it attached or adopted its       *)
-(*   version (parents.py Parents._select), never above its current rank.   *)
+(*   version (parents.py Parents._take_sequence), never above its current  *)
+(*   rank.                                                                 *)
 (* IncAdv = TRUE: the idealised limit of "a rank increase is advertised at *)
 (* once": the node's frame with its new rank is the very next step (no    *)
 (* other event anywhere in between). FALSE (the code: a Trickle reset,     *)
@@ -432,7 +433,7 @@ CONSTANTS
 NONE == -1
 Root == 0
 INF  == MaxRank + 1        \* rank 255: no route, or poisoned
-SwitchThr == 2             \* 12 / 8 = 1.5 hops: a gain of 2 whole hops (parents.py Parents._select)
+SwitchThr == 2             \* 12 / 8 = 1.5 hops: a gain of 2 whole hops (parents.py Parents._choose)
 ATTEMPTS == 3              \* reliable.py ATTEMPTS
 LoopCap == 2               \* saturation of the loop formation counter
 \* The link that may die (Cut): CutChild - CutParent, 1 - 0, or a hop-2 node's link to
@@ -770,20 +771,20 @@ SelCore(k, V, VV, Dr, Fr, SV, R) ==
         ELSE LET lowest == Min({cf[c] : c \in C})
                  best == Min({c \in C : cf[c] = lowest})
                  \* the preferred parent stays unless beaten by the threshold
-                 \* (parents.py Parents._select)
+                 \* (parents.py Parents._choose)
                  ch == IF R.pref \in C /\ cf[R.pref] - cf[best] < SwitchThr
                        THEN R.pref ELSE best
                  r == cf[ch]
                  adv == SV[k][ch] > R.sq                 \* the parent's sequence is newer
              IN  [rank |-> r, pref |-> ch,
                   low |-> IF Seq = "babel" /\ adv THEN r
-                          ELSE IF R.low = NONE \/ r < R.low THEN r ELSE R.low, \* parents.py Parents._select
-                  hold |-> FALSE, poisoned |-> FALSE, toSend |-> 0,          \* parents.py Parents._select
+                          ELSE IF R.low = NONE \/ r < R.low THEN r ELSE R.low, \* parents.py Parents._take_sequence
+                  hold |-> FALSE, poisoned |-> FALSE, toSend |-> 0,          \* parents.py Parents._take_rank
                   ver |-> R.ver, behind |-> R.behind, win |-> R.win,
                   sq |-> IF adv THEN SV[k][ch] ELSE R.sq,
                   det |-> FALSE, chg |-> ch # pref[k], att |-> rank[k] = INF]
 
-\* Selection after an event at k: nothing during the hold (parents.py Parents._select);
+\* Selection after an event at k: nothing during the hold (parents.py Parents._gates);
 \* the root selects nothing; Behind "detach": nothing while behind (code since removed); Rejoin
 \* "window", "window_rejoin": a detached node selects nothing in its answer window.
 InWindow(R) == Rejoin # "first" /\ R.win /\ R.rank = INF
@@ -826,7 +827,7 @@ Reshape(c, S) == WithLate(ReshapeCore(c, S), c)
 (* Committing the new routing state S (one record per node) with views V, *)
 (* VV, drops Dr, fresh flags Fr (rows of detaching or attaching nodes      *)
 (* cleared: poisoned_at = now, parents.py Parents._detach; cleared at      *)
-(* attach, parents.py Parents._select), owed DODAG information OW,         *)
+(* attach, parents.py Parents._take_rank), owed DODAG information OW,      *)
 (* solicitations SO, and the ghost variables; s, H: the sender of the      *)
 (* frame of this step and the nodes that heard it (NONE, {}: no frame).    *)
 (* Answer window (Best): wh records the nodes heard in the window, rj the  *)

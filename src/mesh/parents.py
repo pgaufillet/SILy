@@ -572,40 +572,57 @@ class Parents:
 
     def _select(self, now):
         self.now = now
-        table = self.table
-        table.expire(now)
+        self.table.expire(now)
         self._prune()
-        events = 0
+        if self._gates(now):
+            return 0
+        best = self._candidates(now)
+        if not best:
+            if self.rank != RANK_INFINITE:
+                return self._detach(now)
+            return 0
+        chosen = self._choose(best)
+        events = self._take_rank(chosen, now)
+        events |= self._take_sequence(chosen, now)
+        self.cost = chosen[0]
+        self._set_members(self._parent_set(best, chosen))
+        return events
+
+    def _gates(self, now):
+        """Forget the sequence and L past FORGET_PERIODS; return True if no selection at now."""
         at = self.sequence_at
-        if at is not None and now - at >= FORGET_PERIODS * table.period_ms:
+        if at is not None and now - at >= FORGET_PERIODS * self.table.period_ms:
             self.sequence = None  # forgotten with L: the next one taken at any rank
             self.sequence_at = None
             self.lowest = None
         if self.hold_until is not None:
             if now < self.hold_until:
-                return events
+                return True
             self.hold_until = None
             self.soliciting = True
         if self.soliciting:
-            return events  # until `solicited`
+            return True  # until `solicited`
         if self.window_until is not None:
             if now < self.window_until:
-                return events  # answers still to come
+                return True  # answers still to come
             self.window_until = None
+        return False
+
+    def _candidates(self, now):
+        """Return the candidates' keys at now, lowest first, at most SIZE (`candidate_cost`)."""
         best = []  # (path cost, -margin, address, rank, sequence, floating), lowest first
-        for n in table.entries():
+        for n in self.table.entries():
             cost = self.candidate_cost(n, now)
             if cost is not None:
                 # A preferred parent of another version: never a secondary
                 # member, its sequence never taken.
                 rank = n.rank if n.version == self.version else RANK_INFINITE
                 _insert(best, (cost, -n.margin(), n.address, rank, n.sequence, n.floating))
-        if not best:
-            if self.rank != RANK_INFINITE:
-                return events | self._detach(now)
-            return events
+        return best
+
+    def _choose(self, best):
+        """Return the key taken: the preferred parent's unless best[0] wins by the threshold."""
         old_pref = self.preferred
-        old_rank = self.rank
         chosen = best[0]
         if old_pref is not None:
             for key in best:
@@ -613,7 +630,14 @@ class Parents:
                     if key[0] - best[0][0] < SWITCH_THRESHOLD:
                         chosen = key
                     break
+        return chosen
+
+    def _take_rank(self, chosen, now):
+        """Take chosen's path cost as the rank (hysteresis if kept) at now; return the events."""
+        old_pref = self.preferred
+        old_rank = self.rank
         cost = chosen[0]
+        events = 0
         if chosen[2] != old_pref:
             events |= PARENT_CHANGED
             if old_pref is not None:
@@ -622,7 +646,7 @@ class Parents:
             # A relay taken by ETX <= 4 may be the last candidate at the next
             # selection, judged by reachability, and the root always is: the
             # probes start now.
-            table.restart_reach(chosen[2], now)
+            self.table.restart_reach(chosen[2], now)
         elif cost - old_rank >= RANK_HYSTERESIS or old_rank - cost >= RANK_HYSTERESIS:
             self.rank = cost
         rank = self.rank
@@ -633,7 +657,12 @@ class Parents:
         if old_rank == RANK_INFINITE:
             events |= ATTACHED
             self.poisoned_at = None
-        lowest = self.lowest
+        return events
+
+    def _take_sequence(self, chosen, now):
+        """Take chosen's newer sequence or lower L; ground or unground at now; return events."""
+        events = 0
+        rank = self.rank
         seq = chosen[4]
         floating = chosen[5]
         if chosen[3] != RANK_INFINITE and not floating and sequence_newer(seq, self.sequence):
@@ -641,31 +670,41 @@ class Parents:
             # node grounded (§9).
             self.sequence = self.carried = seq
             self.sequence_at = now
-            lowest = self.lowest = rank
+            self.lowest = rank
             if not self.grounded:
                 events |= self._ground()
         else:
+            lowest = self.lowest
             if lowest is None or rank < lowest:
-                lowest = self.lowest = rank
+                self.lowest = rank
             if not self.grounded and self.ungrounded_at is None and not floating:
                 # Never grounded since boot: a parent that is not floating
                 # and holds the node's sequence (adopted from a DODAG
                 # information since boot, less than G ago) grounds it.
-                at = self.sequence_at
-                if chosen[3] != RANK_INFINITE and seq is not None and seq == self.sequence:
-                    if at is not None and now - at < self.ground_ms():
-                        events |= self._ground()
+                if self._grounds_since_boot(chosen, now):
+                    events |= self._ground()
         if floating and self.grounded:
             events |= self._unground(now)  # the preferred parent floats: at once
-        self.cost = cost
+        return events
+
+    def _grounds_since_boot(self, chosen, now):
+        """Return True if chosen, of the version, holds the sequence adopted less than G ago."""
+        at = self.sequence_at
+        seq = chosen[4]
+        if chosen[3] != RANK_INFINITE and seq is not None and seq == self.sequence:
+            return at is not None and now - at < self.ground_ms()
+        return False
+
+    def _parent_set(self, best, chosen):
+        """Return chosen's address, then those of best below L at the sequence or a newer one."""
+        lowest = self.lowest
         seq = self.sequence
         members = [chosen[2]]
         for key in best:
             if key is not chosen and key[3] < lowest:
                 if key[4] == seq or sequence_newer(key[4], seq):
                     members.append(key[2])
-        self._set_members(members)
-        return events
+        return members
 
     def _detach(self, now):
         was = self.rank

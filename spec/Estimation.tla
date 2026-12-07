@@ -82,7 +82,7 @@ LinkCost(etx) ==
     IN  IF c > MIN_HOP THEN c ELSE MIN_HOP
 
 \* Advertised rank with the preferred parent unchanged
-\* (parents.py Parents._select): follows the path cost only when it moved
+\* (parents.py Parents._take_rank): follows the path cost only when it moved
 \* by 4 or more; a new preferred parent (here: attaching from 255) takes
 \* the cost.
 NewRank(rank, cost) ==
