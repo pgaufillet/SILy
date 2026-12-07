@@ -1,28 +1,33 @@
 ------------------------------ MODULE Silence ------------------------------
 (***************************************************************************)
-(* Silence detection of one periodic sender by one listener, in discrete  *)
+(* Silence detection of one periodic sender by one listener, in discrete   *)
 (* time (ticks). MESH_DESIGN §7 (periodic timers jittered by ±10 %), §9    *)
-(* (candidate iff heard within 2 presence periods, root beacon at Imax),  *)
-(* §16 (root beacon, K_MISS).                                               *)
+(* (candidate iff heard within the silence limit, 2.5 presence periods;    *)
+(* root beacon every half presence period), §16 (root alarm, K_MISS).      *)
 (*                                                                         *)
 (* Sender, one of:                                                         *)
-(* - Timer = "trickle": the root beacon as coded, a Trickle timer at Imax  *)
-(*   (= the presence period T): contiguous intervals of length T, the      *)
-(*   beacon at a random offset in [T/2, T) (trickle.py Trickle._begin,     *)
-(*   with an Imax branch of Trickle._decide since removed). With Resets,   *)
-(*   the timer may be reset at any time                                    *)
+(* - Timer = "trickle": the root beacon of the code before fix 1, a        *)
+(*   Trickle timer at Imax (= the presence period T): contiguous           *)
+(*   intervals of length T, the beacon at a random offset in [T/2, T)      *)
+(*   (trickle.py Trickle._begin, with an Imax branch of Trickle._decide    *)
+(*   since removed). With Resets, the timer may be reset at any time       *)
 (*   (a solicitation, an older version: dodag.py Dodag._on_info,           *)
 (*   Dodag._heard): intervals restart at Imin and double up to T           *)
 (*   (trickle.py Trickle.reset, Trickle.poll); below Imax the              *)
 (*   advertisement may be suppressed, when k = 2 frames of the version     *)
 (*   were heard in the interval (trickle.py Trickle._decide), a choice     *)
-(*   left to the environment here.                                         *)
+(*   left to the environment here. In the code since fix 1 the root        *)
+(*   beacon has its own timer (below), and Trickle at Imax sends nothing   *)
+(*   (Trickle._decide): no mode models it, there being nothing to send.    *)
 (* - Timer = "periodic": a timer re-armed at every firing with T ± 10 %    *)
-(*   (platform.py jittered, reports.py Reporter._tick): the presence       *)
-(*   report as coded, and the root beacon of fix (1a).                     *)
+(*   (platform.py jittered): the presence report (reports.py               *)
+(*   Reporter._tick), and the root beacon of the code (fix 1, dodag.py     *)
+(*   Dodag._next_beacon, re-armed in Dodag._tick), whose period T is half  *)
+(*   the presence period (T = 10 ticks for a presence period of 20: the    *)
+(*   Silence_half configurations).                                         *)
 (* A frame goes on air up to D ticks after its timer fires (queue, carrier *)
 (* sense, duty cycle); the timer is re-armed from the firing, not from the *)
-(* transmission (reports.py Reporter._tick).                               *)
+(* transmission (reports.py Reporter._tick, dodag.py Dodag._tick).         *)
 (*                                                                         *)
 (* Listener: drops the sender when its age reaches Th (strict rule "heard  *)
 (* within Th": candidate iff age < Th, parents.py Parents.candidate_cost;  *)
@@ -31,8 +36,11 @@
 (*                                                                         *)
 (* Properties (K: number of consecutive losses that must be detected):     *)
 (* - P1 (MaxRun = K - 1): K - 1 consecutive lost frames never make the     *)
-(*   listener drop the sender. K = 2 for parents (§9), 3 for the root's    *)
-(*   silent-node alarm (K_MISS, §13, §16).                                 *)
+(*   listener drop the sender. K = 2 for a parent heard through its        *)
+(*   presence (§9); 4 for a child of the root hearing its beacon every     *)
+(*   half period (3 lost beacons tolerated; 5 detected, P2, §9) and for    *)
+(*   the root's silent-node alarm (K_MISS = 4, a design value not in the   *)
+(*   code yet, §13, §16).                                                  *)
 (* - P2 (MaxRun = K): a frame heard after K consecutive losses finds the   *)
 (*   sender already dropped. The drop happens Th after the last frame      *)
 (*   heard, by construction: Th is the detection bound.                    *)
@@ -42,7 +50,8 @@
 EXTENDS Integers
 
 CONSTANTS
-    T,        \* presence period (= Trickle Imax), ticks; a multiple of 10
+    T,        \* sender's period (presence period, = Trickle Imax; half of it for the
+              \* root beacon of the code), ticks; a multiple of 10
     Timer,    \* "trickle" or "periodic" (see above)
     Th,       \* silence threshold, ticks: candidate iff age < Th
     K,        \* consecutive losses to detect (K - 1 tolerated)
@@ -105,7 +114,7 @@ Decide ==
     /\ Timer = "trickle" /\ pos = at /\ ~decided /\ tx = -1
     /\ decided' = TRUE
     /\ IF AtImax
-       THEN tx' \in 0..D                           \* root beacon, never suppressed
+       THEN tx' \in 0..D                           \* root beacon before fix 1, never suppressed
        ELSE tx' \in {-1} \cup (0..D)               \* sent, or suppressed (k = 2)
     /\ UNCHANGED <<age, run, lastRun, lastDropped, nxt, ilen, pos, at, first>>
 

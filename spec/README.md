@@ -27,7 +27,8 @@ A routing model, `DODAG` (its own section), covers issues 3 and 5, rank
 following, DODAG version lag and the rejoin after a solicitation. A
 security model, `CounterNotice` (last section), checks a mechanism
 designed before its code: the counter-behind notice. Each
-defect has a configuration of the current design that
+defect has a configuration of the design before its fix (the `_current`
+configurations, named when it was the current design) that
 must fail with a counterexample; the choices have configurations that must
 hold, plus configurations just beyond each bound that must fail (the bounds
 are tight).
@@ -136,15 +137,15 @@ check that a property is not vacuous.
 ## Models
 
 All models are in discrete time and integer arithmetic, and quote the code
-they mirror (file:line, `src/mesh`).
+they mirror (`file.py Class.method` or a constant, in `src/mesh`).
 
 | Module | Covers | Time unit |
 |---|---|---|
-| `Estimation` | shared operators: reception and acknowledgement windows, ETX, link cost, rank hysteresis (`neighbours.py`, `parents.py`) | — |
-| `Silence` | a periodic sender (root beacon or presence) and a listener applying a silence threshold: P1 (K − 1 lost frames tolerated), P2 (K lost frames detected); K = 2 for a parent, K = 3 for the root's silent-node alarm | T = 20 ticks |
+| `Estimation` | shared operators: reception and acknowledgement windows, ETX, link cost, rank hysteresis (`neighbours.py`, `parents.py`), for the links judged by ETX (not the reachability of the root's link and of the last candidate, below) | — |
+| `Silence` | a periodic sender (root beacon or presence) and a listener applying a silence threshold: P1 (K − 1 lost frames tolerated), P2 (K lost frames detected); K = 2 for a parent heard through its presence, K = 4 for a child of the root (beacon every half period, T = 10 ticks) and for the root's silent-node alarm (`K_MISS` = 4) | T = 20 ticks |
 | `KMiss` | a relay X failing, its child C switching to another parent of its set and reporting, the root's silent-node alarm | T = 20 ticks |
-| `AckWindow` | a relay's acknowledgement window, ETX and advertised rank under lost acknowledgements: P4, bad-link detection | samples |
-| `LinkCut` | a link cut (both ways, or one way) and its return: P3 | T = 4 ticks |
+| `AckWindow` | a relay's acknowledgement window, ETX and advertised rank under lost acknowledgements, towards a relay parent judged by ETX: P4, bad-link detection | samples |
+| `LinkCut` | a link cut (both ways, or one way) to a relay parent judged by ETX (one with a fallback) and its return: P3 | T = 4 ticks |
 | `CounterNotice` | the counter-behind notice (checked before the code, which follows it): storm, grounded counters, nonce repeats, outsider replays, insider notices (last section) | events |
 
 ### Properties
@@ -169,9 +170,11 @@ they mirror (file:line, `src/mesh`).
 
 1. **Root beacon** on a periodic timer jittered by ±10 % (§7), independent
    of Trickle (`Timer = "periodic"`), and **parent silence threshold
-   Th = 5T/2**, strict (50 ticks; 10 in `LinkCut`). `D` is the largest
-   variation of the on-air delay of a periodic frame (queue, carrier sense,
-   duty cycle).
+   Th = 5T/2**, strict (50 ticks; 10 in `LinkCut`). The beacon was first
+   sent once per presence period, as the presence (`Silence_fixed_*`); the
+   code sends it every half period (`Silence_half_*`, *Choices from the
+   models*). `D` is the largest variation of the on-air delay of a
+   periodic frame (queue, carrier sense, duty cycle).
 2. **One acknowledgement sample per frame** (one port 3 entry acknowledges
    every class 1/2 message of the frame): one lost acknowledgement is one
    failed sample, whatever the aggregation (`M = 1`). Towards the root,
@@ -202,13 +205,13 @@ they mirror (file:line, `src/mesh`).
 | P3, idle (1 frame of X per period), with or without presence samples | 10 ticks = Th = 2.5 periods after the cut; 9 fails | `LinkCut_idle*` |
 | P3, busy (4 frames of X per period) | 10 ticks; 9 fails; same with the latch | `LinkCut_busy*` |
 | Minimum samples (P4 with one sample per lost acknowledgement) | NMin = 3 for P4 (rank + 4), NMin = 4 for P4Strong; NMin = 2 fails | `AckWindow_nmin*` |
-| Bad-link detection (NMin = 4, with or without latch) | 4 consecutive failures on a fresh window, 13 whatever the history (as the code); 3 and 12 do not suffice | `AckWindow_nmin4_detect*`, `AckWindow_latch_detect` |
+| Bad-link detection (NMin = 4, with or without latch) | 4 consecutive failures on a fresh window, 13 whatever the history (as the code, on a link judged by ETX); 3 and 12 do not suffice | `AckWindow_nmin4_detect*`, `AckWindow_latch_detect` |
 | Root threshold Tr, no false alarm (report within 1 tick) | Tr ≥ 74 ticks = 3.7T (22 + 50 + 1 < Tr) | `KMiss_Tr74`, `KMiss_Tr73` |
-| Bundling (MESH_DESIGN §7: X forwards C's presence with its own next presence, lost if X fails first) | the same bound, 3.7T, when X's frames are its presences; when X also sends other frames, the deferral kept across them (the code) needs 4.8T (false alarm at 4.5T), 3.7T again if they ended it (a candidate not adopted) | `KMiss_bundle_Tr74`, `_Tr73`, `_Tr90`, `KMiss_bundle_flush_Tr90`, `_flush_Tr73`, `KMiss_bundle_keep_Tr90` |
+| Bundling (MESH_DESIGN §7: X forwards C's presence with its own next presence, lost if X fails first) | the same bound, 3.7T, when X's frames are its presences; when X also sends other frames, the deferral kept across them (the code) needs Tr ≥ 96 ticks = 4.8T (2 × 22 + 50 + 1 < Tr: C's presence just misses the presence of X that would carry it, X fails just before the next one; 95 fails, so does 4.5T), 3.7T again if they ended it (a candidate not adopted) | `KMiss_bundle_Tr74`, `_Tr73`, `_Tr90`, `KMiss_bundle_flush_Tr90`, `_flush_Tr73`, `KMiss_bundle_keep_Tr96`, `_keep_Tr95`, `_keep_Tr90` |
 | Tr, 2 lost presences tolerated | Tr ≥ 67 ticks = 3.35T | `Silence_root_P1_Tr67`, `_Tr66` |
 | Tr, 3 lost presences detected | Tr ≤ 72 ticks = 3.6T | `Silence_root_P2_Tr72`, `_Tr73` |
 | Tr band | **empty** (74 > 72), at D = 0 | `KMiss_Tr72` |
-| `K_MISS` = 4 (chosen, the band for 3 being empty): Tr = 90 ticks = 4.5T | no false alarm; 3 lost tolerated up to D = 1 (T/20), 4 detected at D = 0 | `KMiss_Tr90`, `Silence_root4_P1_Tr90`, `_D1`, `_D2`, `Silence_root4_P2_Tr90`, `_D1` |
+| `K_MISS` = 4 (chosen, the band for 3 being empty): Tr = 90 ticks = 4.5T | no false alarm without bundling (with it, see the bundling row); 3 lost tolerated up to D = 1 (T/20), 4 detected at D = 0 | `KMiss_Tr90`, `Silence_root4_P1_Tr90`, `_D1`, `_D2`, `Silence_root4_P2_Tr90`, `_D1` |
 | Per-message samples (before choice 2) | one lost acknowledgement of an 8-message frame detaches the children even on a full window | `AckWindow_permessage_P4_full` |
 | Per-frame failures in a lost root batch (without the one-per-batching-delay rule of choice 2) | a lost batch acknowledging 2 frames of the relay (`M = 2`) on a fresh window takes the rank from 8 to 16 (P4 violated, NMin = 4 with latch) | `AckWindow_rootbatch_P4` |
 | Root beacon every half period (T = 10 ticks, presence period 20), Th unchanged (50) | 3 consecutive lost beacons tolerated up to D = 5 ticks (4 × 11 + D < 50), 6 fails; 2 tolerated up to the model's largest D, 8 ticks; 4 lost may go undetected until the next beacon (5 × 9 < 50); 5 detected up to D = 4, 5 fails | `Silence_half_*` |
@@ -229,23 +232,40 @@ they mirror (file:line, `src/mesh`).
   scales; class 1 timeouts and forwarding delays are instantaneous or folded
   into `Dchg`. No clock drift.
 - **Topology**: one sender and one listener (`Silence`); one relay, one
-  child, one alternative parent and the root (`KMiss`); one node and its only
-  parent (`LinkCut`, `AckWindow`). Parent-set ordering, the switch threshold
+  child, one alternative parent and the root (`KMiss`); one node and its
+  preferred parent, a relay judged by ETX whose fallback is not modelled
+  (`LinkCut`, `AckWindow`). Parent-set ordering, the switch threshold
   of 12, the L + 56 bound (never reached by one hop of cost ≤ 32), the detach
-  hold, poisoning, solicitations and DODAG versions are not modelled; detach
-  is "not usable" (`LinkCut`) or rank 255 (`AckWindow`).
-- **Trickle**: only the root's timer as coded, its suppression below Imax
-  left to the environment; Imin = 2 ticks.
-- **Class 1**: one frame in flight; attempts, drop after 3 failed attempts,
-  re-admission when a new frame of the parent is heard. No queue, holding,
-  rerouting or root acknowledgement batching.
+  hold, poisoning, solicitations and DODAG versions are not modelled;
+  leaving the parent is "not usable" (`LinkCut`) or rank 255 (`AckWindow`).
+- **Reachability**: in the code the link to the root, and the preferred
+  parent's while it is the node's last candidate, are judged by
+  reachability instead of ETX ≤ 4 (eligible unless the last
+  `UNREACH_RUN` = 4 failed samples are consecutive and no acknowledgement
+  came for one silence limit), their cost through the ETX capped at 4,
+  and they are kept after failed attempts (`neighbours.py
+  Neighbour.reachable`, `Neighbour.link_etx`, `parents.py
+  Parents.next_parent`). `Estimation`, `AckWindow` and `LinkCut` leave
+  this regime out: their verdicts are those of a relay parent judged by
+  ETX (`AckWindow`'s rank properties carry over, one loss keeping the ETX
+  far below the cap; its detection properties do not). `DODAG` models it
+  (`Elig`).
+- **Trickle**: only the root beacon of the code before fix 1 (a Trickle
+  timer at Imax, `Timer = "trickle"`), its suppression below Imax left to
+  the environment; Imin = 2 ticks. Since fix 1 the beacon has its own
+  timer, and Trickle at Imax sends nothing.
+- **Class 1**: one frame in flight; attempts, drop after 3 failed attempts
+  (a relay parent with a fallback; the code keeps the root and the last
+  candidate, `Parents.next_parent`), re-admission when a new frame of the
+  parent is heard. No queue, holding, rerouting or root acknowledgement
+  batching.
 - **Presence** (`LinkCut`): every T ticks exactly, without jitter; the
   parent's forwarding frame is not counted as one of its frames
-  (conservative for P3). Its sample is taken at once; in the code (bundling,
-  MESH_DESIGN §7) the parent forwards it with its own next presence, and a
-  failure is decided up to 1.1T and a relay timeout after the presence: for
-  a link sampled by presence only, P3's bound from the end of the cut is
-  that much longer (not modelled).
+  (conservative for P3). Its sample is taken at once, an abstraction: in
+  the code (bundling, MESH_DESIGN §7) the parent forwards it with its own
+  next presence, and a failure is decided up to 1.1T and a relay timeout
+  after the presence: for a link sampled by presence only, P3's bound from
+  the end of the cut is that much longer (not modelled).
 - **Root alarm**: K_MISS is not implemented in the code; it is modelled as
   a silence threshold `Tr` on C's presence at the root (`RootTh`).
 
@@ -256,10 +276,14 @@ they mirror (file:line, `src/mesh`).
   is empty (no false alarm after a relay failure needs Tr ≥ 3.7T, detecting
   3 lost presences Tr ≤ 3.6T), so 4 is the smallest count with a valid
   threshold. Checked at Tr = 90 ticks (`Silence_root4_*`, `KMiss_Tr90`): no
-  false alarm after a relay failure, 3 lost presences tolerated up to an
-  on-air delay of T/20 (violated at T/10), 4 detected without delay; with
-  any delay, 4 lost presences may be detected one period late (5 always
-  are).
+  false alarm after a relay failure without bundling, 3 lost presences
+  tolerated up to an on-air delay of T/20 (violated at T/10), 4 detected
+  without delay; with any delay, 4 lost presences may be detected one
+  period late (5 always are). With the code's bundling, a relay that sent
+  another frame after its last presence leaves its child unheard at the
+  root for up to 4.75T: a false alarm at 4.5T is possible
+  (`KMiss_bundle_keep_Tr90`; none from Tr = 96 ticks,
+  `KMiss_bundle_keep_Tr96`, `_Tr95`; MESH_DESIGN §7).
 - **P2 vs on-air delay**: with Th = 5T/2, P1 tolerates D ≤ T/4 but P2 only
   D ≤ T/5: between the two, two lost frames can go undetected until the
   next frame (detection then takes one more period). A known limit,
@@ -305,12 +329,14 @@ The same points appear in MESH_DESIGN §18.
   on the bench, with the reply windows back to back under load
   (MESH_DESIGN §8: one adds at most 0.73 s at SF8, T/20 = 1.5 s).
 - **Bad links seen only through presence**: from a full window, 13 lost
-  presences (13 periods) are needed before the link becomes ineligible on
-  its ETX; with class 1 traffic the 3-attempt drop acts within seconds.
-  Candidate rule, not modelled: a link whose newest 4 samples are failures
-  is ineligible (4 = the fresh-window bound, `AckWindow_nmin4_detect`);
-  one success or the ageing of the failures lifts it. Whether idle bad
-  links matter is for the bench measurements (loss patterns).
+  presences (13 periods) are needed before a link judged by ETX becomes
+  ineligible; with class 1 traffic the 3-attempt drop acts within seconds.
+  The code has a similar rule only for the link to the root and the last
+  candidate (reachability: the last `UNREACH_RUN` = 4 failed samples
+  consecutive and a silence limit without acknowledgement, *Abstractions*;
+  a lost presence to the root lengthens the run without a window sample,
+  `NeighbourTable.missed`), modelled in `DODAG`, not here. Whether idle
+  bad links matter is for the bench measurements (loss patterns).
 
 # DODAG: routing, repair and class 1 custody
 
@@ -1446,7 +1472,8 @@ How each fix is implemented, what it costs, and the limits accepted.
 `CounterNotice.tla` models the counter-behind notice (MESH_DESIGN §14:
 nonce, replay protection, counter-behind notice). It was checked before
 the code, to find the mechanism's flaws; the code follows the rules below,
-and the model's header quotes it (file:line; known differences below).
+and the model's header quotes it (`file.py Class.method`; known
+differences below).
 A board that takes an address
 another board used (a replacement gateway, a role address) with a lower
 frame counter is rejected as a replay by every neighbour that heard the

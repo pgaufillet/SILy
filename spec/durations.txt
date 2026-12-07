@@ -223,6 +223,8 @@ KMiss_bundle_Tr90 3 8cpu-8G-j4
 KMiss_bundle_flush_Tr73 6 8cpu-8G-j4
 KMiss_bundle_flush_Tr90 5 8cpu-8G-j4
 KMiss_bundle_keep_Tr90 5 8cpu-8G-j4
+KMiss_bundle_keep_Tr95 6 8cpu-8G
+KMiss_bundle_keep_Tr96 7 8cpu-8G
 KMiss_current 2 8cpu-8G-j4
 KMiss_rootth67_Tr90 4 8cpu-8G-j4
 KMiss_rootth70_Tr90 4 8cpu-8G-j4

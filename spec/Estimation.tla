@@ -1,8 +1,19 @@
 ----------------------------- MODULE Estimation -----------------------------
 (***************************************************************************)
-(* Link estimation and rank arithmetic of the mesh (MESH_DESIGN §9 link     *)
+(* Link estimation and rank arithmetic of the mesh (MESH_DESIGN §9 link    *)
 (* estimation, rank and parent set), shared by AckWindow and LinkCut.      *)
-(* Pure operators in integer arithmetic, mirroring the code line by line.  *)
+(* Pure operators in integer arithmetic, each mirroring its counterpart    *)
+(* in the code line by line.                                               *)
+(*                                                                         *)
+(* They cover the links judged by ETX: every parent link but the link to   *)
+(* the root and the preferred parent's while it is the node's last         *)
+(* candidate (parents.py Parents.candidate_cost, Parents.last). Those two  *)
+(* are judged by reachability instead, which has no operator here:         *)
+(* eligible unless the last UNREACH_RUN (4) failed samples are             *)
+(* consecutive and no acknowledgement came for one silence limit           *)
+(* (neighbours.py Neighbour.reachable, Neighbour.eligible), their cost     *)
+(* through the ETX capped at 4 (Neighbour.link_etx). DODAG.tla models      *)
+(* that regime (its link eligibility modes, Elig).                         *)
 (*                                                                         *)
 (* Windows are sequences of booleans, oldest first, newest last:           *)
 (* - reception window (d_in): one element per frame counter value of the   *)
@@ -50,8 +61,10 @@ RxFrame(rx, gap) ==
 
 (***************************************************************************)
 (* ETX in units of 1/ETX_ONE (neighbours.py Neighbour.etx).                *)
-(* nmin: acknowledgement samples needed before p_ack replaces the d_in    *)
-(* estimate. The code is nmin = 1 ("if n:"); fix (6) raises it.           *)
+(* nmin: acknowledgement samples needed before p_ack replaces the d_in     *)
+(* estimate. The code is EtxL with nmin = ACK_MIN = 4 and its latch        *)
+(* (neighbours.py ACK_MIN, Neighbour.latched); Etx is the rule without     *)
+(* the latch, and Etx with nmin = 1 the code before fix 6.                 *)
 (***************************************************************************)
 EtxAck(ack) ==
     LET n == Len(ack)
@@ -72,11 +85,14 @@ Etx(ack, rx, nmin) ==
 EtxL(ack, rx, nmin, latched) ==
     IF Len(ack) > 0 /\ (Len(ack) >= nmin \/ latched) THEN EtxAck(ack) ELSE EtxDin(rx)
 
-\* Eligibility through the ETX (neighbours.py Neighbour.eligible);
+\* Eligibility through the ETX (neighbours.py Neighbour.eligible) of a link
+\* judged by ETX (not the root's, nor a last candidate's: see the header);
 \* the margin part is assumed satisfied (no SNR model).
 EtxOk(etx) == etx <= ETX_MAX
 
-\* round(8 x ETX), at least 8 (parents.py link_cost).
+\* round(8 x ETX), at least 8 (parents.py link_cost), of the ETX itself:
+\* on a link judged by reachability the code caps the ETX at 4 first
+\* (neighbours.py Neighbour.link_etx), not modelled here.
 LinkCost(etx) ==
     LET c == (etx * MIN_HOP + ETX_ONE \div 2) \div ETX_ONE
     IN  IF c > MIN_HOP THEN c ELSE MIN_HOP
