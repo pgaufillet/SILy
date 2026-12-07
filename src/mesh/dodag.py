@@ -116,7 +116,8 @@ and the port 9 handler. It owns the board's `mesh.parents.Parents` and its
   other frame of a node behind make its newer neighbours answer within
   Imin.
 - **Detach** (poisoning, §9 loop freedom): when no candidate remains, the
-  node advertises rank 255 at once (Trickle reset), selects nothing for
+  node advertises rank 255 at once (Trickle reset, a new Imin interval
+  from the detach: `Trickle.restart`), selects nothing for
   2 Imin (``Parents.hold_ms``), then stops its Trickle timer and sends a
   solicitation without selecting; the hold lasts until the solicitation
   goes on air (`Parents.solicited`, from ``sent``: the duty cycle keeps
@@ -794,6 +795,7 @@ class Dodag:
         due = self._dirty or (self._check_at is not None and now >= self._check_at)
         if p.hold_until is not None and now >= p.hold_until:
             due = True
+            self.trickle.stop()  # the 2 Imin are over: the solicitation only
         if p.window_until is not None and now >= p.window_until:
             due = True
         t = p.float_at()
@@ -855,7 +857,7 @@ class Dodag:
         self.engine.rank = RANK_INFINITE
         self.counters.poisons += 1
         self._ask_at = None  # no longer behind: the hold's solicitation follows
-        self.trickle.reset(now)
+        self.trickle.restart(now)
         self._poison_at = now + self._desync()
         hold = self.parents.hold_until
         self._solicit_at = (now if hold is None else hold) + self._desync()

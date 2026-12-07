@@ -230,6 +230,16 @@ class Reset(unittest.TestCase):
         self.assertTrue(t.need_info)
         self.assertEqual(t.resets, 2)
 
+    def test_restart_drops_a_pending_advertisement(self):
+        t = _trickle()
+        t.reset(0)
+        now = t.send_at - 1
+        t.restart(now)
+        self.assertEqual((t.interval, t.start_at, t.resets), (IMIN, now, 2))
+        self.assertTrue(now + IMIN // 2 <= t.send_at < now + IMIN)
+        self.assertEqual(t.poll(t.send_at - 1), 0)
+        self.assertEqual(t.poll(t.send_at), URGENT)
+
     def test_reset_after_the_decision_restarts(self):
         t = _trickle()
         t.reset(0)

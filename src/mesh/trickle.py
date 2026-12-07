@@ -25,7 +25,10 @@ builds and queues it (`mesh.dodag`).
 - **Reset** (`reset`): I = Imin and a new interval starts, unless I already
   equals Imin and the advertisement of the current interval is still to come
   (the header and payload are built at transmission, so it carries the new
-  state; restarting would only postpone it: RFC 6206 rule 6).
+  state; restarting would only postpone it: RFC 6206 rule 6). `restart`
+  always starts a new interval: the poison (`mesh.dodag`) is the
+  advertisement of its interval, and one still to come from an earlier
+  reset would go out beside it, at rank 255.
 
 `poll` returns `URGENT` when an advertisement is due (every one follows a
 reset: priority 1, §6), 0 otherwise. A stopped timer (``interval`` None: a
@@ -115,6 +118,12 @@ class Trickle:
         self._begin(now, self.imin)
         self.first = True
         return True
+
+    def restart(self, now):
+        """Reset I to Imin with a new interval from now, a pending advertisement dropped."""
+        self.resets += 1
+        self._begin(now, self.imin)
+        self.first = True
 
     def stop(self):
         """Stop the timer (a node without route advertises nothing)."""

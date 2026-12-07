@@ -954,6 +954,52 @@ class Resets(_Case):
         b.advance(b.now + PERIOD + 500)
         self.assertEqual(len(b.solicitations(detach)), 3)
 
+    def test_poison_sent_once_after_a_rank_increase(self):
+        # The rank increase resets Trickle (a new Imin interval, its
+        # advertisement to come); the detach just before that advertisement
+        # starts a new interval of its own: the pending one, built at rank
+        # 255, does not go out beside the poison, and the next one comes
+        # after the hold.
+        b = self.attached(3)
+        b.steady([(self.p, 16, 3)])
+        increase = b.now
+        b.rx(self.p.frame(24, 3))  # P's rank up: the node follows it
+        trickle = b.dodag.trickle
+        self.assertEqual((b.engine.rank, trickle.start_at), (32, increase))
+        self.assertEqual(trickle.interval, b.imin)
+        b.advance(trickle.send_at - 1)
+        detach = b.now
+        b.rx(self.p.frame(RANK_INFINITE, 3))  # P's poison: detached
+        self.assertEqual(b.engine.rank, RANK_INFINITE)
+        late = DESYNC_SLOTS * b.engine.slot_ms + 100
+        b.advance(detach + 2 * b.imin + late)
+        sol = b.solicitations(detach)
+        self.assertEqual(len(sol), 1)
+        sent = [(t - detach, h.rank) for t, h in b.adverts(increase)]
+        self.assertEqual([r for _, r in sent], [RANK_INFINITE], sent)
+        self.assertTrue(sent[0][0] < late, sent)
+
+    def test_trickle_stops_at_the_end_of_the_hold(self):
+        # Trickle's next decision after the poison falls just after the 2
+        # Imin of the hold, before the solicitation's random delay is over
+        # (this seed): the timer stops at the end of the hold, so the
+        # poison stays the only advertisement.
+        b = self.attached(3, seed=18)
+        b.steady([(self.p, 16, 3)])
+        detach = b.now
+        b.rx(self.p.frame(RANK_INFINITE, 3))  # P's poison: detached
+        hold = b.dodag.parents.hold_until
+        self.assertEqual(hold, detach + 2 * b.imin)
+        b.advance(hold - 1)
+        decision = b.dodag.trickle.send_at
+        late = DESYNC_SLOTS * b.engine.slot_ms + 100
+        b.advance(hold + late)
+        sol = b.solicitations(detach)
+        self.assertEqual(len(sol), 1)
+        self.assertTrue(hold <= decision < sol[0][0], (decision - hold, sol[0][0] - hold))
+        self.assertFalse(b.dodag.trickle.running)
+        self.assertEqual([h.rank for _, h in b.adverts(detach)], [RANK_INFINITE])
+
 
 class Sequence(_Case):
     """The root sequence of a node (§9): read from every frame heard,
