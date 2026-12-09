@@ -85,27 +85,28 @@
 (* frames of rank 255 do not propagate it (dodag.py Dodag._heard). The     *)
 (* DODAG information message (port 9) is carried by Trickle advertisements *)
 (* and the root beacon only (dio): presence, data and acknowledgement      *)
-(* frames carry the version in their header only. In the model a node      *)
-(* adopts a version from the DODAG information of a neighbour of finite    *)
-(* rank: a newer one, or any other one when detached (parents.py           *)
-(* Parents.on_new_version); it then takes parents of that version only, at *)
-(* any rank (L restarts, the hold and the drops are forgotten), and        *)
-(* detaches if there is none. The code (dodag.py Dodag._on_info) lets an   *)
-(* attached node adopt a newer version only from its preferred parent or   *)
-(* when a neighbour would be a candidate in it (parents.py                 *)
-(* Parents.adoptable); otherwise it stays behind and solicits (dodag.py    *)
-(* Dodag._lag). A known difference: the model adopts any newer             *)
-(* information, and in every Versions = 2 configuration its sender is a    *)
-(* candidate in it (Elig "none", Cut "none", Rise = 0: path costs below    *)
-(* MaxRank), so the code's rule gives the same verdicts there. Candidates  *)
-(* have the node's version (parents.py Parents.candidate_cost). A node     *)
-(* hearing a finite rank frame of a newer version is behind (dodag.py      *)
-(* Dodag._lag); one of an older version, or a solicitation, resets its     *)
-(* Trickle timer with a DODAG information owed (owe, dodag.py              *)
-(* Dodag._heard, Dodag._on_info), as does an adoption and the root's new   *)
-(* version. Data-path validation compares ranks of the same version only   *)
-(* (routing.py Routing.inconsistent); an upward message of another version *)
-(* is forwarded.                                                           *)
+(* frames carry the version in their header only. A node adopts a version  *)
+(* from the DODAG information of a neighbour of finite rank (dodag.py      *)
+(* Dodag._on_info): when attached, a newer one, only from its preferred    *)
+(* parent or when a neighbour would be a candidate in it (parents.py       *)
+(* Parents.adoptable: a candidate of the selection after the adoption,     *)
+(* drops ignored); when detached, any other one (Adopt below). It then     *)
+(* takes parents of that version only, at any rank (parents.py             *)
+(* Parents.on_new_version: L restarts, the hold and the drops are          *)
+(* forgotten), and detaches if there is none: an attached node only if it  *)
+(* adopted from its preferred parent while no neighbour is a candidate in  *)
+(* the new version (it then selects afresh, as the code intends).          *)
+(* Candidates have the node's version (parents.py Parents.candidate_cost). *)
+(* An attached node hearing a finite rank frame of a newer version is      *)
+(* behind (dodag.py Dodag._lag) until it adopts, and solicits (Imin after  *)
+(* a DODAG information it does not adopt, Dodag._ask_at): a frame of the   *)
+(* node like any other (Announce). A frame of an older version, or a       *)
+(* solicitation, resets the Trickle timer of the node hearing it with a    *)
+(* DODAG information owed (owe, dodag.py Dodag._heard, Dodag._on_info), as *)
+(* does an adoption and the root's new version. Data-path validation       *)
+(* compares ranks of the same version only (routing.py                     *)
+(* Routing.inconsistent); an upward message of another version is          *)
+(* forwarded.                                                              *)
 (*                                                                         *)
 (* Frames: each frame of node s carries its rank (header, frame.py) and   *)
 (* updates the entry of every neighbour that hears it, overheard frames   *)
@@ -455,7 +456,8 @@ CONSTANTS
     Follow,     \* BOOLEAN: follow the preferred parent's rank increase (TRUE: the code)
     Behind,     \* node behind a newer version: "detach" (the code before the fix) or "keep" (the code)
     Versions,   \* 1 (one DODAG version) or 2 (the root may issue a new version once)
-    Adopt,      \* detached node and another version: "any" (the code before the fix) or "fresh" (the code)
+    Adopt,      \* detached node and another version: "any" (the code before the fix) or "fresh" (the code);
+                \* an attached node adopts a newer version as the code does under both (Effect)
     Rejoin,     \* rejoin after the solicitation: "first" (the code before the window), "window" (the code)
                 \* or "window_rejoin"
     Best,       \* BOOLEAN: track the answer window (ghosts wh, rj) for RejoinBest
@@ -960,35 +962,45 @@ FrameCounters(s, L, H, extra) ==
 Effect(s, H, dio, SS, SF, ann, sc) ==
     LET fin == rank[s] # INF
         vs == ver[s]
-        \* adoption (dodag.py Dodag._on_info): newer, or any other version when detached
-        \* (Adopt "fresh": once its hold is over, i.e. heard after its solicitation)
-        adopt(k) == /\ Versions > 1 /\ k # Root /\ dio /\ fin
-                    /\ \/ rank[k] # INF /\ vs > ver[k]
-                       \/ rank[k] = INF /\ vs # ver[k] /\ (Adopt = "any" \/ ~hold[k])
-        \* behind (dodag.py Dodag._lag), attached nodes only
-        newer(k) == Versions > 1 /\ k # Root /\ fin /\ vs > ver[k] /\ rank[k] # INF
-        \* Trickle reset with a DODAG information owed (dodag.py Dodag._heard, Dodag._on_info)
-        older(k) == Versions > 1 /\ fin /\ vs < ver[k]
-        solicit == Versions > 1 /\ ~fin /\ ~SS.hold
         V  == [k \in Nodes |-> IF k \in H THEN [view[k] EXCEPT ![s] = rank[s]] ELSE view[k]]
         SV == IF ~sc THEN sv
               ELSE [k \in Nodes |-> IF k \in H THEN [sv[k] EXCEPT ![s] = sq[s]] ELSE sv[k]]
         VV == IF Versions = 1 \/ ~fin THEN vview
               ELSE [k \in Nodes |-> IF k \in H THEN [vview[k] EXCEPT ![s] = vs] ELSE vview[k]]
-        Dr == [k \in Nodes |-> IF k \in H
-                               THEN (IF adopt(k) THEN AllF ELSE [dropped[k] EXCEPT ![s] = FALSE])
-                               ELSE dropped[k]]
         Fr == [k \in Nodes |-> IF k = s THEN SF
                                ELSE IF k \in H /\ poisoned[k] THEN [fresh[k] EXCEPT ![s] = TRUE]
                                ELSE fresh[k]]
-        \* Rejoin "window", "window_rejoin": a detached node adopting keeps its rejoin
-        \* rule (candidates heard after the solicitation, parents.py poisoned_at) and
+        \* k's record on adopting vs (parents.py Parents.on_new_version): no parent, L
+        \* forgotten. Rejoin "window", "window_rejoin": a detached node adopting keeps its
+        \* rejoin rule (candidates heard after the solicitation, parents.py poisoned_at) and
         \* its answer window.
-        R(k) == IF adopt(k)
-                THEN [rank |-> INF, pref |-> NONE, low |-> NONE, hold |-> FALSE,
-                      poisoned |-> Rejoin # "first" /\ rank[k] = INF /\ poisoned[k],
-                      toSend |-> 0, ver |-> vs, behind |-> FALSE, win |-> win[k], sq |-> sq[k]]
-                ELSE [Rec(k) EXCEPT !.behind = behind[k] \/ newer(k)]
+        New(k) == [rank |-> INF, pref |-> NONE, low |-> NONE, hold |-> FALSE,
+                   poisoned |-> Rejoin # "first" /\ rank[k] = INF /\ poisoned[k],
+                   toSend |-> 0, ver |-> vs, behind |-> FALSE, win |-> win[k], sq |-> sq[k]]
+        \* adoption (dodag.py Dodag._on_info): a newer version when attached, only from its
+        \* preferred parent or when a neighbour would be a candidate of the selection after
+        \* the adoption, drops ignored (parents.py Parents.adoptable: candidate_cost with
+        \* new); any other version when detached (Adopt "fresh": once its hold is over, i.e.
+        \* heard after its solicitation)
+        adopt(k) == /\ Versions > 1 /\ k # Root /\ dio /\ fin
+                    /\ \/ /\ rank[k] # INF /\ vs > ver[k]
+                          /\ \/ s = pref[k]
+                             \/ \E c \in Nbr(k) :
+                                  CandCost(k, c, V, VV, [dropped EXCEPT ![k] = AllF], Fr, SV, New(k))
+                                  # NONE
+                       \/ rank[k] = INF /\ vs # ver[k] /\ (Adopt = "any" \/ ~hold[k])
+        \* behind (dodag.py Dodag._lag), attached nodes only: a newer version not adopted
+        \* leaves the node behind; its solicitation, Imin later (Dodag._ask_at), is a frame
+        \* of the node like any other (Announce), making its newer neighbours owe their
+        \* DODAG information (older)
+        newer(k) == Versions > 1 /\ k # Root /\ fin /\ vs > ver[k] /\ rank[k] # INF
+        \* Trickle reset with a DODAG information owed (dodag.py Dodag._heard, Dodag._on_info)
+        older(k) == Versions > 1 /\ fin /\ vs < ver[k]
+        solicit == Versions > 1 /\ ~fin /\ ~SS.hold
+        Dr == [k \in Nodes |-> IF k \in H
+                               THEN (IF adopt(k) THEN AllF ELSE [dropped[k] EXCEPT ![s] = FALSE])
+                               ELSE dropped[k]]
+        R(k) == IF adopt(k) THEN New(k) ELSE [Rec(k) EXCEPT !.behind = behind[k] \/ newer(k)]
         \* Rejoin "window_rejoin": an adoption selects at once, window or not.
         SelK(k) == IF adopt(k) /\ Rejoin = "window_rejoin"
                    THEN SelCore(k, V, VV, Dr, Fr, SV, R(k))
@@ -1854,8 +1866,10 @@ Live == MP5Live /\ LoopsEnd /\ RanksSettle /\ MP10Live /\ CutOffLive
 (***************************************************************************)
 (* Stability (MP10, MP12): a node detaches only when its preferred parent  *)
 (* is lost. Detaches(n): n goes from a finite rank to 255 in its version   *)
-(* (a detach at an adoption, without parent of the new version, is left   *)
-(* out). PLost(n): its preferred parent is gone (silent: entry removed),  *)
+(* (a detach at an adoption is left out: an attached node adopting from    *)
+(* its preferred parent while no neighbour is a candidate in the new       *)
+(* version selects afresh, as the code intends, dodag.py Dodag._on_info).  *)
+(* PLost(n): its preferred parent is gone (silent: entry removed),         *)
 (* advertises 255, was dropped after failed attempts, or its link was made *)
 (* ineligible while that parent or the link is dead (Elig "reachall": a    *)
 (* dead relay left at its unreachability, before the silence limit).       *)

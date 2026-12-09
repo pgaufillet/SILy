@@ -407,21 +407,20 @@ Configurations `cfg/DODAG_<graph>_<variant>_<check>.cfg`.
   parameters, the regional profile, versions 8 apart and the unconfigured
   boot state are not modelled, nor the root's new version at its boot. A
   node adopts the version of a DODAG information from a neighbour of
-  finite rank: a newer one, or any other one when detached; it then takes
+  finite rank (`Dodag._on_info`): when attached, a newer one, only from
+  its preferred parent or when a neighbour would be a candidate in it
+  (`Parents.adoptable`: a candidate of the selection after the adoption,
+  drops ignored); when detached, any other one (`Adopt`). It then takes
   parents of that version only, at any rank (L, the hold and the drops
-  forgotten), and detaches if there is none. The code's rule for an
-  attached node differs: it adopts a newer version only from its
-  preferred parent or when `Parents.adoptable` finds a candidate in it;
-  otherwise it stays behind and solicits (`Dodag._on_info`,
-  `Dodag._lag`). A known difference, not modelled: the model adopts any
-  newer information, and in every `Versions = 2` configuration the sender
-  is a candidate in the new version (`Elig = "none"`, `Cut = "none"`,
-  `Rise = 0`, path costs below `MaxRank`), so the code's rule gives the
-  same verdicts there. A finite-rank frame of a
-  newer version makes an attached node *behind*; one of an older version,
-  a solicitation, an adoption and the root's new version make the node owe
-  a DODAG information (`owe`: the Trickle reset), which weak fairness
-  eventually sends (Trickle suppression not modelled). Data-path
+  forgotten), and detaches if there is none: an attached node only if it
+  adopted from its preferred parent while no neighbour is a candidate in
+  the new version (it selects afresh, as the code intends). A finite-rank
+  frame of a newer version makes an attached node *behind* until it
+  adopts; it solicits, Imin after a DODAG information it does not adopt
+  (`Dodag._lag`, `Dodag._ask_at`), a frame like any other. One of an
+  older version, a solicitation, an adoption and the root's new version
+  make the node owe a DODAG information (`owe`: the Trickle reset), which
+  weak fairness eventually sends (Trickle suppression not modelled). Data-path
   validation compares ranks of the same version only.
 - **Time** is abstracted to events, every protocol action weakly fair. Kept
   of the timers: the hold (2 Imin) ends after every neighbour's first poison
@@ -1423,9 +1422,11 @@ How each fix is implemented, what it costs, and the limits accepted.
   "drop"`, `Elig = "none"`, `Seq = "none"`). The presence probe is
   checked only with `"keeproot"` and `"reach"` (with `"keepboth"`,
   `"reachall"` and the local error, `DODAG_diamond_errlocal_probe` is not
-  yet run). Planned: the adoption gate of an attached node in the model
-  (*Scope and abstractions*, versions), and a set of configurations with
-  the code's combination (line, diamond, star).
+  yet run). In the `Versions = 2` configurations the adoption gate of an
+  attached node (*Scope and abstractions*, versions) holds an adoption
+  back only for a sender whose path cost exceeds `MaxRank`; versions with
+  link judgement, cuts or rises would exercise it. Planned: a set of
+  configurations with the code's combination (line, diamond, star).
 - **Remedy A in the code** (`Elig = "reach"`): implemented
   (`neighbours.py` `Neighbour.reachable`, `eligible`, `link_etx`,
   `NeighbourTable.answered`; `reliable.py` `on_ack`; `parents.py`
