@@ -264,6 +264,42 @@ class Reset(unittest.TestCase):
             t.heard(True)
         self.assertEqual(t.poll(t.send_at), 0)
 
+    def test_solicitations_one_after_another_keep_the_suppression(self):
+        # Neighbours behind a newer version solicit one after another: each
+        # solicitation is a kept reset of the pending advertisement, but for
+        # one that starts the interval. The port 9 messages heard between
+        # them still suppress it; otherwise every node of the neighbourhood
+        # advertises every Imin.
+        for need_first in (True, False):  # the interval started by a solicitation, or not
+            t = _trickle()
+            t.reset(0)
+            t.poll(t.end_at)
+            now = t.start_at + 1
+            self.assertTrue(t.reset(now, need_info=need_first))
+            step = (t.send_at - now) // (2 * K + 2)
+            for _ in range(K):
+                now += step
+                self.assertFalse(t.reset(now, need_info=True))
+                now += step
+                t.heard()
+                t.heard(True)
+            self.assertFalse(t.reset(now + step, need_info=True))
+            self.assertEqual(t.poll(t.send_at), 0, need_first)
+            self.assertEqual((t.sends, t.suppressed), (1, 1))
+
+    def test_kept_reset_needing_information_ignores_an_own_advertisement_after_the_need(self):
+        # The information already needed (a solicitation started the
+        # interval), an advertisement decided before goes on air; a second
+        # solicitation, absorbed by the kept reset, still gets its answer.
+        t = _trickle()
+        t.reset(0)
+        self.assertEqual(t.poll(t.send_at), URGENT)
+        now = t.send_at + 1
+        self.assertTrue(t.reset(now, need_info=True))
+        t.transmitted(True)  # the earlier advertisement, on air now
+        self.assertFalse(t.reset(now + 10, need_info=True))
+        self.assertEqual(t.poll(t.send_at), URGENT)
+
     def test_restart_drops_a_pending_advertisement(self):
         t = _trickle()
         t.reset(0)

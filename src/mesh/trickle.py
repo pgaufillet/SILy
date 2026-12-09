@@ -25,13 +25,20 @@ builds and queues it (`mesh.dodag`).
 - **Reset** (`reset`): I = Imin and a new interval starts, unless I already
   equals Imin and the advertisement of the current interval is still to come
   (the header and payload are built at transmission, so it carries the new
-  state; restarting would only postpone it: RFC 6206 rule 6); a kept reset
-  that needs the information forgets the port 9 messages sent and heard
-  before it, which do not answer it (an advertisement decided in the
-  previous interval may go on air just after the reset). `restart`
-  always starts a new interval: the poison (`mesh.dodag`) is the
-  advertisement of its interval, and one still to come from an earlier
-  reset would go out beside it, at rank 255.
+  state; restarting would only postpone it: RFC 6206 rule 6). A kept reset
+  that needs the information forgets the node's own port 9 send before it:
+  an advertisement decided in the previous interval may go on air just
+  after a reset, and the pending decision is the node's only answer to the
+  event. The port 9 messages heard count from the time the information is
+  needed: the kept reset that raises the need forgets those heard before
+  it, and later events of the interval keep those heard since (their
+  senders hear a solicitation too and answer it themselves, a reset after
+  their decision starting a new interval). Forgetting them at each event
+  would leave a neighbourhood whose nodes solicit one after another
+  (behind a newer version) without suppression, each node advertising
+  every Imin. `restart` always starts a new interval: the poison
+  (`mesh.dodag`) is the advertisement of its interval, and one still to
+  come from an earlier reset would go out beside it, at rank 255.
 
 `poll` returns `URGENT` when an advertisement is due (every one follows a
 reset: priority 1, §6), 0 otherwise. A stopped timer (``interval`` None: a
@@ -114,12 +121,14 @@ class Trickle:
         current Imin interval is kept.
         """
         self.resets += 1
+        raised = need_info and not self.need_info
         if need_info:
             self.need_info = True
         if self.interval == self.imin and self.first and not self.decided:
-            if need_info:  # port 9 messages before the event do not answer it
+            if need_info:  # the own advertisement before the event does not answer it
                 self.info_sent = False
-                self.info_count = 0
+                if raised:  # nor do the port 9 messages heard before the need
+                    self.info_count = 0
             return False
         self._begin(now, self.imin)
         self.first = True
