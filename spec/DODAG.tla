@@ -451,7 +451,8 @@ CONSTANTS
     MaxInc,     \* MaxRankIncrease (56, scaled)
     Fix3,       \* "none" (the code before fix 3), "custody", "refined" (the code) or "retake"
     Fix5,       \* "none" (the code before fix 5), "solicit" (the code) or "repeat"
-    Ghosts,     \* BOOLEAN: count loop formations, rank errors, cross-version forwards (witnesses only)
+    Ghosts,     \* BOOLEAN: count loop formations, rank errors, cross-version forwards, adoptions
+                \* held back by the gate (witnesses only)
     Acks,       \* "atomic" (first model) or "frame" (acknowledgements are frames, the code)
     Follow,     \* BOOLEAN: follow the preferred parent's rank increase (TRUE: the code)
     Behind,     \* node behind a newer version: "detach" (the code before the fix) or "keep" (the code)
@@ -623,6 +624,8 @@ VARIABLES
     win,       \* answer window open (Track; a ghost when Rejoin = "first")
     wh,        \* wh[k][c]: c heard by k in its answer window (Best)
     rj,        \* rank taken at the rejoin in the window, NONE if none (Best)
+    gated,     \* an attached node heard a newer DODAG information it did not adopt, held back
+               \* by the adoption gate (ghost, Ghosts; Effect)
     lost,      \* losses so far
     consec,    \* consec[s][k]: consecutive frames of s lost by k
     sub,       \* message submitted
@@ -652,7 +655,7 @@ VARIABLES
                \* acknowledgement on its way), "no" (lost: the failure comes)
 
 routing0 == <<alive, rank, pref, low, hold, poisoned, toSend, view, fresh, dropped,
-              ver, vview, behind, sol, owe, win, wh, rj, sq, sv, fl>>
+              ver, vview, behind, sol, owe, win, wh, rj, gated, sq, sv, fl>>
 routing == <<routing0, dc, rises, air, inc>>
 msgvars == <<sub, cp, giver, delivered, err, errFrom>>
 linkvars == <<cut, rfail, kp, pb>>
@@ -679,7 +682,7 @@ TypeOK ==
     /\ ver \in [Nodes -> Vers] /\ vview \in [Nodes -> [Nodes -> Vers]]
     /\ behind \in [Nodes -> BOOLEAN] /\ sol \in [Nodes -> BOOLEAN] /\ owe \in [Nodes -> BOOLEAN]
     /\ win \in [Nodes -> BOOLEAN] /\ wh \in [Nodes -> [Nodes -> BOOLEAN]]
-    /\ rj \in [Nodes -> 0..INF \cup {NONE}]
+    /\ rj \in [Nodes -> 0..INF \cup {NONE}] /\ gated \in BOOLEAN
     /\ lost \in 0..MaxLoss /\ consec \in [Nodes -> [Nodes -> 0..MaxConsec]]
     /\ sub \in [Msgs -> BOOLEAN] /\ cp \in [Msgs -> [Nodes -> Copies]]
     /\ giver \in [Msgs -> [Nodes -> Nodes \cup {NONE}]]
@@ -885,9 +888,9 @@ Reshape(c, S) == WithLate(ReshapeCore(c, S), c)
 (* Answer window (Best): wh records the nodes heard in the window, rj the  *)
 (* rank taken at a rejoin in it; both restart when the window opens. The   *)
 (* sender's frame carries its rank (air, TrackAir); inc (IncAdv): a rank   *)
-(* increase not yet on air.                                                *)
+(* increase not yet on air. G: the ghost gated after the step (Effect).    *)
 (***************************************************************************)
-CommitH(S, V, VV, Dr, Fr, OW, SO, SV, s, H) ==
+CommitH(S, V, VV, Dr, Fr, OW, SO, SV, s, H, G) ==
     LET NP == [k \in Nodes |-> S[k].pref]
     IN  /\ sq' = [k \in Nodes |-> S[k].sq]
         /\ sv' = SV
@@ -907,6 +910,7 @@ CommitH(S, V, VV, Dr, Fr, OW, SO, SV, s, H) ==
                  ELSE [k \in Nodes |-> IF S[k].win /\ ~win[k] THEN NONE
                                        ELSE IF S[k].att THEN S[k].rank
                                        ELSE IF S[k].det THEN NONE ELSE rj[k]]
+        /\ gated' = G
         /\ rank' = [k \in Nodes |-> S[k].rank]
         /\ pref' = NP
         /\ low' = [k \in Nodes |-> S[k].low]
@@ -925,7 +929,7 @@ CommitH(S, V, VV, Dr, Fr, OW, SO, SV, s, H) ==
                     THEN loops + 1 ELSE loops
         /\ rl' = (rl \/ \E k \in Nodes : S[k].att /\ InCycle(k, LiveP(NP)))
 
-Commit(S, V, VV, Dr, Fr, OW, SO) == CommitH(S, V, VV, Dr, Fr, OW, SO, sv, NONE, {})
+Commit(S, V, VV, Dr, Fr, OW, SO) == CommitH(S, V, VV, Dr, Fr, OW, SO, sv, NONE, {}, gated)
 
 \* Owed information and solicitations after a step without frame: dropped when detached
 \* (Trickle stopped) or no longer behind.
@@ -1016,7 +1020,14 @@ Effect(s, H, dio, SS, SF, ann, sc) ==
                          \/ k \in H /\ (adopt(k) \/ older(k) \/ solicit)]
         SO == IF Behind = "keep" \/ Versions = 1 THEN sol
               ELSE [k \in Nodes |-> S[k].behind /\ (sol[k] \/ (k = s /\ ann))]
-    IN  [V |-> V, VV |-> VV, Dr |-> Dr, Fr |-> Fr, S |-> S, OW |-> OW, SO |-> SO, SV |-> SV]
+        \* Ghosts: an attached node hears a newer DODAG information and does not adopt
+        \* it, held back by the gate (neither from its preferred parent nor with a
+        \* candidate in the new version); evaluated with Ghosts only
+        held(k) == Versions > 1 /\ k # Root /\ dio /\ fin /\ rank[k] # INF /\ vs > ver[k]
+                   /\ ~adopt(k)
+        GA == gated \/ (Ghosts /\ \E k \in H : held(k))
+    IN  [V |-> V, VV |-> VV, Dr |-> Dr, Fr |-> Fr, S |-> S, OW |-> OW, SO |-> SO, SV |-> SV,
+         GA |-> GA]
 
 \* A frame without class 1 message; pr: a presence probe of s towards the root
 \* (Probe), whose acknowledgement is then on its way (the root heard it) or not.
@@ -1025,7 +1036,7 @@ HeaderFrameP(s, SS, SF, dio, ann, pr) ==
         LET H == Receivers(s) \ L
             E == Effect(s, H, dio, SS, SF, ann, TRUE)
         IN  /\ LossOK(s, L, 0)
-            /\ CommitH(E.S, E.V, E.VV, E.Dr, E.Fr, E.OW, E.SO, E.SV, s, H)
+            /\ CommitH(E.S, E.V, E.VV, E.Dr, E.Fr, E.OW, E.SO, E.SV, s, H, E.GA)
             /\ FrameCounters(s, L, H, 0)
             /\ cp' = [m \in Msgs |-> [k \in Nodes |-> Reshape(cp[m][k], E.S[k])]]
             /\ pb' = IF pr THEN [pb EXCEPT ![s] = IF Root \in H THEN "exp" ELSE "no"] ELSE pb
@@ -1134,8 +1145,8 @@ NewVersion ==
     /\ ver' = [ver EXCEPT ![Root] = ver[Root] + 1]
     /\ owe' = [owe EXCEPT ![Root] = TRUE]
     /\ UNCHANGED <<alive, rank, pref, low, hold, poisoned, toSend, view, fresh, dropped,
-                   vview, behind, sol, win, wh, rj, lost, consec, msgvars, loops, rl, rerr, xv,
-                   dc, rises, air, inc, linkvars, sq, sv, fl>>
+                   vview, behind, sol, win, wh, rj, gated, lost, consec, msgvars, loops, rl,
+                   rerr, xv, dc, rises, air, inc, linkvars, sq, sv, fl>>
 
 (***************************************************************************)
 (* Silence (parents.py Parents.candidate_cost, dodag.py Dodag._watch): the *)
@@ -1158,8 +1169,8 @@ Die ==
     /\ \A m \in Msgs, k \in Nodes : ~(cp[m][k].st = "p" /\ cp[m][k].hop = Victim /\ cp[m][k].acc = "exp")
     /\ alive' = [alive EXCEPT ![Victim] = FALSE]
     /\ UNCHANGED <<rank, pref, low, hold, poisoned, toSend, view, fresh, dropped,
-                   ver, vview, behind, sol, owe, win, wh, rj, lost, consec, msgvars, loops, rl,
-                   rerr, xv, dc, rises, air, inc, linkvars, sq, sv, fl>>
+                   ver, vview, behind, sol, owe, win, wh, rj, gated, lost, consec, msgvars,
+                   loops, rl, rerr, xv, dc, rises, air, inc, linkvars, sq, sv, fl>>
 
 (***************************************************************************)
 (* Root sequence (Seq). The root increments its sequence at each beacon   *)
@@ -1207,7 +1218,7 @@ NewSeq ==
           /\ sq' = [n \in Nodes |-> IF n = Root THEN MaxSeq ELSE Dec(sq[n])]
           /\ sv' = [k \in Nodes |-> [c \in Nodes |-> Dec(sv[k][c])]]
     /\ UNCHANGED <<alive, rank, pref, low, hold, poisoned, toSend, view, fresh, dropped,
-                   ver, vview, behind, sol, owe, win, wh, rj, fl, lost, consec, msgvars,
+                   ver, vview, behind, sol, owe, win, wh, rj, gated, fl, lost, consec, msgvars,
                    loops, rl, rerr, xv, dc, rises, air, inc, linkvars>>
 
 \* The root's sequence reaches n down its chain of preferred parents.
@@ -1222,8 +1233,9 @@ Float(n) ==
     /\ cp' = [m \in Msgs |-> [cp[m] EXCEPT ![n] = IF cp[m][n].st = "q" THEN WithLate(Held, cp[m][n])
                                                  ELSE cp[m][n]]]
     /\ UNCHANGED <<alive, rank, pref, low, hold, poisoned, toSend, view, fresh, dropped,
-                   ver, vview, behind, sol, owe, win, wh, rj, sq, sv, lost, consec, sub, giver,
-                   delivered, err, errFrom, loops, rl, rerr, xv, dc, rises, air, inc, linkvars>>
+                   ver, vview, behind, sol, owe, win, wh, rj, gated, sq, sv, lost, consec, sub,
+                   giver, delivered, err, errFrom, loops, rl, rerr, xv, dc, rises, air, inc,
+                   linkvars>>
 
 \* The link CutChild - CutParent dies (Cut), once, at any moment.
 CutLink ==
@@ -1343,7 +1355,7 @@ SendData(s, m) ==
              released == Acks = "atomic" /\ got /\ ~passive /\ ~ackLost
          IN  /\ ackLost => (got /\ ~passive)
              /\ LossOK(s, L, extra)
-             /\ CommitH(S, E.V, E.VV, E.Dr, E.Fr, E.OW, E.SO, E.SV, s, H)
+             /\ CommitH(S, E.V, E.VV, E.Dr, E.Fr, E.OW, E.SO, E.SV, s, H, E.GA)
              /\ FrameCounters(s, L, H, extra)
              /\ cp' = [mm \in Msgs |-> [k \in Nodes |->
                           IF mm = m /\ k = s THEN (IF released THEN NoCopy ELSE mine)
@@ -1376,7 +1388,7 @@ AckOnAir(h, k, m, lostIt, NC) ==
          /\ cp' = [cp EXCEPT ![m][k] = NC]
          /\ UNCHANGED <<routing0, dc, rises, loops, rl>>
     ELSE LET E == Effect(h, {k}, FALSE, Keep(h), fresh[h], FALSE, FALSE)
-         IN  /\ CommitH(E.S, E.V, E.VV, E.Dr, E.Fr, E.OW, E.SO, E.SV, h, {k})
+         IN  /\ CommitH(E.S, E.V, E.VV, E.Dr, E.Fr, E.OW, E.SO, E.SV, h, {k}, E.GA)
              /\ FrameCounters(h, {}, {k}, 0)
              /\ cp' = [mm \in Msgs |-> [cp[mm] EXCEPT ![k] =
                           IF mm = m THEN NoCopy ELSE Reshape(cp[mm][k], E.S[k])]]
@@ -1473,7 +1485,7 @@ ProbeAnswer(k) ==
                  /\ inc' = [inc EXCEPT ![Root] = FALSE]
                  /\ UNCHANGED <<routing0, dc, rises, loops, rl, cp>>
             ELSE LET E == Effect(Root, {k}, FALSE, Keep(Root), fresh[Root], FALSE, FALSE)
-                 IN  /\ CommitH(E.S, E.V, E.VV, E.Dr, E.Fr, E.OW, E.SO, E.SV, Root, {k})
+                 IN  /\ CommitH(E.S, E.V, E.VV, E.Dr, E.Fr, E.OW, E.SO, E.SV, Root, {k}, E.GA)
                      /\ FrameCounters(Root, {}, {k}, 0)
                      /\ cp' = [m \in Msgs |-> [cp[m] EXCEPT ![k] = Reshape(cp[m][k], E.S[k])]]
     /\ UNCHANGED <<alive, sub, giver, delivered, err, errFrom, rerr, xv, cut, kp>>
@@ -1695,6 +1707,7 @@ Init ==
     /\ behind = [n \in Nodes |-> FALSE] /\ sol = [n \in Nodes |-> FALSE]
     /\ owe = [n \in Nodes |-> FALSE]
     /\ win = [n \in Nodes |-> FALSE] /\ wh = [k \in Nodes |-> AllF] /\ rj = [n \in Nodes |-> NONE]
+    /\ gated = FALSE
     /\ lost = 0 /\ consec = [s \in Nodes |-> [k \in Nodes |-> 0]]
     /\ sub = [m \in Msgs |-> FALSE] /\ cp = [m \in Msgs |-> [n \in Nodes |-> NoCopy]]
     /\ giver = [m \in Msgs |-> [n \in Nodes |-> NONE]]
@@ -1977,6 +1990,10 @@ NoLagParent ==
     ~\E n \in Nodes : /\ alive[n] /\ pref[n] # NONE /\ view[n][pref[n]] \notin {NONE, INF}
                       /\ vview[n][pref[n]] > ver[n]
 NoCrossVersion == ~xv
+\* The adoption gate: no attached node hearing a newer DODAG information is held back
+\* from adopting it (neither from its preferred parent nor with a candidate in the new
+\* version; ghost gated, Ghosts).
+NeverGated == ~gated
 \* Seq "babel": no ungrounded node holds a message while it has a parent (the floating
 \* hold is reached).
 NeverFloatHold == \A n \in Nodes, m \in Msgs : ~(alive[n] /\ fl[n] /\ pref[n] # NONE /\ cp[m][n].st = "h")

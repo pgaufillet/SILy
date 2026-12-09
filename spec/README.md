@@ -711,8 +711,8 @@ Configurations `cfg/DODAG_<graph>_<variant>_<check>.cfg`.
   not floating) and the dissolution of a cut-off structure as its nodes
   float. `"babel"` requires
   `Thr = "low"`, one version, acknowledgements as frames and fix 5.
-  **Known limit**: versions are checked only without the sequence
-  (`Seq = "babel"` ⇒ `Versions = 1`), while the code has both: it adopts
+  **Known limit** (accepted): versions are checked only without the
+  sequence (`Seq = "babel"` ⇒ `Versions = 1`), while the code has both: it adopts
   a version with the sequence of the DODAG information adopted, L
   restarted (`Parents.on_new_version`, `Parents.adoptable`), and forgets
   the sequence and L after `FORGET_PERIODS` (50) periods without an
@@ -791,7 +791,9 @@ Configurations `cfg/DODAG_<graph>_<variant>_<check>.cfg`.
   not below its own (`NoFollow`), a node detaches on the bound
   (`NoBoundDetach`), a node stays attached through a parent of a newer
   version (`NoLagParent`), a class 1 message is taken across versions
-  (`NoCrossVersion`), a node rejoins at the close of its answer window
+  (`NoCrossVersion`), an attached node hearing a newer DODAG information
+  is held back from adopting it by the adoption gate (`NeverGated`, ghost
+  `gated` with `Ghosts`), a node rejoins at the close of its answer window
   (`NoWindowRejoin`), a copy is retried while the root's acknowledgement
   of an earlier transmission is still expected (`NoLateRetry`), a copy
   gets fresh attempts towards the root after its last attempt
@@ -1078,6 +1080,20 @@ configurations at a time, the time of a suspended laptop left out):
 | Non-vacuity (`"local"`) | the far-origin drop: on the same diamond, 1 detaches, 3 hands it the message of 4, 1 fails it, holds the error and drops it (164 states, 3 s); the re-test: line, relay 1 dies, 2 detaches and takes the message of 3, loses 3's next two frames, fails the message (3 unheard: the error held), hears 3 again and sends the error direct (9 973 states, 7 s) | `DODAG_diamond_errlocal_witness_far`, `DODAG_line_errlocal_witness_retest` |
 | Earlier configurations (`"local"` added) | outcomes and state counts unchanged: the 9 `"once"` and `"retest"` configurations (holding: `DODAG_line_errretest_MP5` 83 348, `DODAG_line_errretest_loss3` 419 923, `DODAG_line_errretest_live` 83 348, `DODAG_line_partitiononce_MP5Live` 511; violated, the model before and after with one worker: `DODAG_line_erronce_MP5` 13 951, `DODAG_line_errretest_witness_drop` 1 214, `DODAG_line_errretest_witness_quiet` 30 628, `DODAG_diamond_errretest_cutrelay` 156; `DODAG_line_erronce_live` still violates `MP5Exempt`, its state space, checked without the property, 83 500 states before and after); given `"arrive"`: `DODAG_line_lateack_MP5` 6 307, `DODAG_line_lateack_live` 413, `DODAG_line_reachall_MP5` 51 114, `DODAG_line_reachall_live` 1 178, `DODAG_diamond_current_live` 1 247, `DODAG_line_partition_MP5Live` (state space 431), with one worker `DODAG_subtree_current_MP5` 9 145, `DODAG_subtree_frame_witness_error` 124, `DODAG_star_babel_witness_floathold` 35 | the 153 earlier `DODAG_*` |
 | Earlier configurations | given `Errors = "arrive"`, the earlier model: outcomes and state counts unchanged where compared (with 4 workers: `DODAG_line_lateack_MP5` 6 307, `DODAG_line_lateack_live` 413, `DODAG_line_reachall_MP5` 51 114, `DODAG_line_reachall_live` 1 178, `DODAG_diamond_current_live` 1 247, `DODAG_line_partition_MP5Live` 431, `DODAG_line_keepboth_relaycut` 40, `DODAG_diamond_reach_cutup_idle` 202, its state space checked without its property, whose violation is found at a moment that varies; with one worker: `DODAG_subtree_current_MP5` 9 145, `DODAG_subtree_frame_witness_error` 124, `DODAG_line_reach_witness_run` 7 017, `DODAG_rejoin_window_witness_rejoin` 237, `DODAG_star_babel_witness_floathold` 35) | the 144 other `DODAG_*` |
+
+The code's combination (open points): for one version, the root
+sequence family with the answer window, the presence probe and the local
+error (`Rejoin = "window"`, `Probe = "presence"`, `Errors = "local"`);
+for two versions, the code's rules but the root sequence (`Seq =
+"none"`, one version only with it). Written and checked locally for a few
+minutes only; the full runs are left to the rented instance:
+
+| Item | Result | Configurations |
+|---|---|---|
+| One version | the sources' properties kept (`DODAG_*_babel_*`): line, relay 1 dies, a message of 3, ≤ 3 losses in any pattern; diamond, relay 1 dies, a message of 4, ≤ 1 loss; `star`, relay 1 dies, a message of 3, ≤ 2 losses (safety), ≤ 1 (liveness); diamond, the link 1 → 0 dies, the root sequence incremented without end, a message of 4, no loss: `MP5Exempt` for `MP5Live` (1, failing the message of 4 while ungrounded, is not its neighbour and drops its error within the exception), `MP10Live` added (the probe takes 1 off the dead uplink, class 1 traffic or not). Not yet run to completion | `DODAG_*_babelwin_*` |
+| Two versions | line, no death, a message of 3, ≤ 2 losses never 2 in a row: no loop, no silent loss, `KeepParent`, `LastKept`, `KeepOnlyLast`, `NoLagDetach`, the root never dropped, no live link unreachable (the adoption gate holds nothing back on the line: an attached node hears a newer version from its preferred parent first); diamond, the link 1 → 0 dies, no message, no loss: MP10, loops end, ranks, versions and preferred parents settle, with the gate holding 1 back (below). Not yet run to completion | `DODAG_*_versreachall_*` |
+| Non-vacuity (adoption gate) | diamond, the link 1 → 0 dies, no loss: 1's presences fail four times, it detaches (3 moves to 2), solicits and takes 3 after its window; the root issues version 1 and its DODAG information reaches 1 and 2: 2 adopts it, 1 does not (the root is not its preferred parent, its link is unreachable, and 3 is still in version 0) and stays behind, attached through 3 (5 165 states, 20 s). Without a dead link no live link becomes unreachable under `"reachall"` and path costs stay below `MaxRank`: the gate holds nothing back | `DODAG_diamond_versreachall_witness_gate` |
+| Earlier configurations (ghost `gated` added) | given `Ghosts = FALSE` the ghost stays false: state counts unchanged (`DODAG_line_versions_noloss` 11, `DODAG_line_keep_MP5` 4 306, `DODAG_line_keep_safety` 15 460; with 8 workers `DODAG_line_keep_witness_lag` 9); under `Ghosts = TRUE` it moves only where the gate holds an adoption back (two versions): the one earlier such configuration, `DODAG_line_keep_witness_cross`, keeps its outcome and 98 states with one worker | the 162 earlier `DODAG_*` |
 
 **Why L.** Every rank a node puts on air since it attached is at least
 L; a child's rank is the rank it heard from its parent plus a link cost
@@ -1407,26 +1423,48 @@ How each fix is implemented, what it costs, and the limits accepted.
 
 ## Open points
 
-- **The code's whole combination**: no configuration checks it
-  (refined custody, solicitation, acknowledgements as frames, rank
-  following, no detach behind a version, adoption after the hold,
-  `Rejoin = "window"`, `Thr = "low"`, `LateAck = "accept"`, `Exhaust =
-  "keepboth"`, `Elig = "reachall"` as its stand-in, `Seq = "babel"`
-  with one version, `Probe = "presence"`, `Errors = "local"`). The
-  configurations written as the code after the test against L, from the
-  late root acknowledgements on, use `Rejoin = "first"`, while the code
-  has the answer window; `"first"` does not cover it (in the window a detached
+- **The code's whole combination** (refined custody, solicitation,
+  acknowledgements as frames, rank following, no detach behind a
+  version, adoption after the hold, `Rejoin = "window"`, `Thr = "low"`,
+  `LateAck = "accept"`, `Exhaust = "keepboth"`, `Elig = "reachall"` as
+  its stand-in, `Seq = "babel"` with one version, `Probe = "presence"`,
+  `Errors = "local"`): configurations written, not yet run to
+  completion (results, the code's combination). The configurations
+  written as the code after the test against L, from the late root
+  acknowledgements on, use `Rejoin = "first"`, while the code has the
+  answer window; `"first"` does not cover it (in the window a detached
   node may know a candidate it does not take yet, and an adoption keeps
-  the window and the poison time). The `Versions = 2` configurations
-  check older settings (`Thr = "rank"`, `LateAck = "none"`, `Exhaust =
-  "drop"`, `Elig = "none"`, `Seq = "none"`). The presence probe is
-  checked only with `"keeproot"` and `"reach"` (with `"keepboth"`,
-  `"reachall"` and the local error, `DODAG_diamond_errlocal_probe` is not
-  yet run). In the `Versions = 2` configurations the adoption gate of an
+  the window and the poison time). The earlier `Versions = 2`
+  configurations check older settings (`Thr = "rank"`, `LateAck =
+  "none"`, `Exhaust = "drop"`, `Elig = "none"`, `Seq = "none"`); the
+  root sequence goes with one version only (an accepted split, *Scope
+  and abstractions*). One version: `DODAG_line_babelwin_safety`,
+  `DODAG_diamond_babelwin_MP5`, `DODAG_diamond_babelwin_cutuplive` (the
+  dead uplink, where the presence probe matters), `DODAG_star_babelwin_safety`,
+  `DODAG_star_babelwin_live`, the root sequence family with the window,
+  the probe and the local error; the line's liveness configuration is
+  left out (no death: no node detaches, the window never opens, and the
+  probe on live links is checked by `DODAG_line_probe_live`). Two
+  versions on the code's other settings: `DODAG_line_versreachall_safety`
+  and `DODAG_diamond_versreachall_cutuplive`. The adoption gate of an
   attached node (*Scope and abstractions*, versions) holds an adoption
-  back only for a sender whose path cost exceeds `MaxRank`; versions with
-  link judgement, cuts or rises would exercise it. Planned: a set of
-  configurations with the code's combination (line, diamond, star).
+  back only over a dead link (no live link becomes unreachable under
+  `"reachall"`, and path costs stay below `MaxRank`): on the diamond with
+  the uplink 1 → 0 dead, never on the line, where an attached node hears
+  a newer version from its preferred parent first; the witness
+  `DODAG_diamond_versreachall_witness_gate` shows it holding one back.
+  Checked locally only (8-core laptop, 8 workers, stopped at 150 s): no
+  violation; distinct states and queue at the stop, line safety 165 666
+  (90 194 queued, depth 12), diamond MP5 58 898 (27 676, depth 12),
+  diamond dead uplink 6 800 (2 606, depth 11), `star` safety 138 172
+  (71 971, depth 12), `star` liveness 23 596 (11 421, depth 11); two
+  versions, line 35 180 (10 770, depth 14), diamond 10 760 (3 024, depth
+  20). The one-version sources took 5 to 14 minutes on the rented
+  instance; with the queues still growing, these are sized at 15 minutes
+  to 2 hours each there (the dead uplink of one version the longest).
+  Planned: their full runs on the rented instance.
+  `DODAG_diamond_errlocal_probe` (the presence probe with `"keepboth"`,
+  `"reachall"` and the local error) is not yet run either.
 - **Remedy A in the code** (`Elig = "reach"`): implemented
   (`neighbours.py` `Neighbour.reachable`, `eligible`, `link_etx`,
   `NeighbourTable.answered`; `reliable.py` `on_ack`; `parents.py`
