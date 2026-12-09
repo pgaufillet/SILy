@@ -3,9 +3,11 @@
 A `Checker` observes a `sim.net.Network` whose boards run their routing
 (`mesh.routing.Routing`): it samples every board on the scheduler every
 ``every_ms`` (reading their state, never changing it), observes the
-medium's transmissions (`sim.medium.Medium.on_transmit`), and records a
-`Violation` (time, check, nodes, detail) whenever an invariant fails. The
-checks are a list of `Check` objects, so that later steps (downward
+medium's transmissions (`sim.medium.Medium.on_transmit`; for the checks
+that override `Check.aired`, a medium observer gives each frame with the
+fates of its receptions), and records a `Violation` (time, check, nodes,
+detail) whenever an invariant fails. The checks are a list of `Check`
+objects, so that later steps (downward
 routing, class 2, key change) add theirs. Scenario events go through the
 checker, which tells the checks: `Checker.switch_off` (a board dies),
 `Checker.global_repair` (new DODAG version), `Checker.links_changed` (links
@@ -22,7 +24,9 @@ of a presence frame, §8), silence limit S = 2.5 T (§9). Checks:
   the forming bound after start, and again within the repair bound after
   losing its route (`Attachment.bound_ms`);
 - `VersionWave` (MP10, global repair): every connected node adopts a new
-  DODAG version within `VersionWave.bound_ms`;
+  DODAG version within a bound per hop after its parent (`VersionWave.hop_ms`),
+  widened by the failed rounds of its exchange (lost frames, its parent's
+  suppressions);
 - `Delivery` (MP5): every class 1 message submitted through it is, by the
   end of the run, delivered to the root or reported failed to its sender;
 - `DutyCycle` (MP9): no board transmits more than the duty-cycle budget in
@@ -58,12 +62,21 @@ chain at once, before the node notices).
 
 from mesh.airtime import snr_limit_x10
 from mesh.dodag import DESYNC_SLOTS, HOLD_IMIN, WINDOW_SLOTS
-from mesh.frame import BROADCAST, FIRST_HOP, LINK_LOCAL, RANK_INFINITE, ROOT, UPWARD
+from mesh.frame import (
+    BROADCAST,
+    FIRST_HOP,
+    LINK_LOCAL,
+    RANK_INFINITE,
+    ROOT,
+    UPWARD,
+    FormatError,
+    decode_header,
+)
 from mesh.link import SENDERS
 from mesh.neighbours import CAPACITY, MARGIN_LOW, silence_ms
 from mesh.parents import SIZE as PARENT_SET
 from mesh.platform import JITTER_PERCENT
-from mesh.ports import ERROR
+from mesh.ports import DODAG_INFO, ERROR
 from mesh.reliable import (
     _PENDING,
     ACK_BATCH,
@@ -75,6 +88,9 @@ from mesh.reliable import (
     identity,
 )
 from mesh.txqueue import SIZE as QUEUE_SIZE
+from sim.medium import OK
+from sim.medium import Observer as MediumObserver
+from sim.trace import decode_frame
 
 USABLE = 0.5  # delivery both ways without collisions for a usable link
 OFF = 10**9  # off time of a board switched off for the rest of the run (ms)
@@ -113,6 +129,15 @@ class Check:
 
     def transmitted(self, source, start, end):
         """A transmission of source on the medium over [start, end)."""
+
+    def aired(self, source, frame, start, end, receivers, fates):
+        """A transmission of source on the medium ended, frame (bytes) over [start, end).
+
+        receivers: the addresses of its receptions; fates: their outcomes
+        in the same order (`sim.medium` OK, LOSS, COLLISION, HALF_DUPLEX,
+        CUT). Only a check that overrides it makes the checker observe the
+        medium this way (`Checker.start`).
+        """
 
     def switched_off(self, board, now):
         """board is about to be switched off for the rest of the run."""
@@ -154,6 +179,7 @@ class Checker:
             raise ValueError("no root")
         self._hops = None
         self._off = []
+        self._air = None
         self.started = None
 
     # --- Parameters (§8, §9) ---------------------------------------------------------
@@ -183,11 +209,19 @@ class Checker:
     # --- Running ------------------------------------------------------------------------
 
     def start(self):
-        """Bind the checks, observe the medium and sample from now on."""
+        """Bind the checks, observe the medium and sample from now on.
+
+        The checks that override `Check.aired` are fed by a medium observer
+        (`_Air`) from now until `finish`; it draws and schedules nothing.
+        """
         self.started = self.net.now
         for c in self.checks:
             c.bind(self)
         self.net.medium.on_transmit = self._transmitted
+        aired = [c for c in self.checks if type(c).aired is not Check.aired]
+        self._air = _Air(aired) if aired else None
+        if self._air is not None:
+            self.net.medium.observers.append(self._air)
         self.net.at(self.net.now, self._sample)
 
     def finish(self):
@@ -198,6 +232,9 @@ class Checker:
         for c in self.checks:
             c.finish(now)
         self.net.medium.on_transmit = None
+        if self._air is not None:
+            self.net.medium.observers.remove(self._air)
+            self._air = None
         self.violations.sort(key=lambda v: v.time)
         return self.violations
 
@@ -328,6 +365,25 @@ class Checker:
             cur = parent
             depth += 1
         return depth
+
+
+class _Air(MediumObserver):
+    """Medium observer of a `Checker`: each transmission, once ended, to the
+    checks' `Check.aired`. Only reads: draws nothing, schedules nothing."""
+
+    def __init__(self, checks):
+        self.checks = checks
+        self._on_air = {}  # source: (frame, receivers)
+
+    def transmitting(self, source, frame, start, end, receivers):
+        self._on_air[source] = (frame, [r[0] for r in receivers])
+
+    def ended(self, source, start, end, fates):
+        sent = self._on_air.pop(source, None)
+        if sent is None:  # began before the checker started
+            return
+        for c in self.checks:
+            c.aired(source, sent[0], start, end, sent[1], fates)
 
 
 def repair_ms(checker, hops):
@@ -534,47 +590,194 @@ class VersionWave(Check):
     §9 (repair times, global repair wave): a hop whose exchange has f
     failed rounds (a frame of the round lost, or every advertisement or
     answer of the newer neighbours suppressed by Trickle) takes at most
-    (2^(f+1) - 1) Imin, without detach. Bound per hop, tolerating two
-    failed rounds: 7 Imin + 8 slots (an advertisement's access, as in the
-    answer window); per node: that times its depth (hops of its chain of
-    preferred parents when the version is issued, else its hop count over
-    usable links). ``slowest``: the longest adoption time.
+    (2^(f+1) - 1) Imin, without detach. Bound per hop (`hop_ms`):
+    (2^(max(`LOSSES`, f)+1) - 1) Imin + 8 slots (an advertisement's
+    access, as in the answer window), `LOSSES` failed rounds tolerated
+    whatever f.
+
+    f is counted for each node X while it has not the version, on the
+    medium (`Check.aired`) and from its parent's Trickle counter
+    ``suppressed`` (read at the frames' ends and the samples). X's round
+    index is the number of its solicitations on air (frames with an empty
+    DODAG information message). A round fails, once, when in it:
+
+    - a frame lost at X carried the new version, a finite rank and a DODAG
+      information message;
+    - X's solicitation that opened it was lost at X's parent at issue;
+    - that parent, already of the new version, suppressed an advertisement
+      and none of its frames carrying the new version's DODAG information
+      reached X intact.
+
+    The parent is the neighbour to watch: an attached node adopts its
+    preferred parent's newer information whatever its other neighbours
+    do, theirs only when they are candidates in the new version
+    (`mesh.dodag`), so a round in which the parent advertised without
+    loss does not fail. A loss counts at once, a suppression when the round
+    ends (X's next solicitation: its information may still come): while X
+    is in round f, the bound for f failed rounds covers that whole round.
+
+    A node whose chain of preferred parents reached the root when the
+    version was issued adopts it within the bound per hop after its
+    parent at issue (its sampled adoption time; the issue for the root's
+    children); it is not judged before that parent adopts (the parent is
+    judged itself), unless the parent is switched off or no longer
+    connected. Such a node, and a node without chain at issue (its f
+    counts only the lost frames): within its depth times the bound per hop
+    after the issue (depth: the hops of its chain at issue, else its hop
+    count over usable links). ``slowest``: the longest adoption time; over
+    the waves, ``most``: the highest count of failed rounds of a node,
+    ``above``: the nodes whose count exceeded `LOSSES`, ``quiet``: the
+    rounds failed by a parent's suppression (a loss in it or not).
     """
 
     name = "MP10"
-    LOSSES = 2  # failed rounds tolerated per hop
+    LOSSES = 2  # failed rounds tolerated per hop whatever the count
 
     def bind(self, checker):
         super().bind(checker)
         self.issued = None  # (time, version)
         self.depth = {}
-        self.adopted = {}
+        self.parent = {}  # name: preferred parent at issue, chain to the root
+        self.adopted = {}  # name: adoption time after the issue (sampled)
         self.reported = set()
+        self.solicits = {}  # name: solicitations on air while waiting
+        self.lost = {}  # name: rounds with a frame lost (or its solicitation)
+        self.quiet = {}  # name: rounds failed by its parent's suppression
+        self.heard = {}  # name: rounds in which its parent's information reached it
+        self.marks = {}  # name: its parent's suppressions when its round began
+        self.bases = {}  # parent: its suppressions when first seen of the version
+        self._pending = set()  # parents not seen of the version yet
         self.slowest = 0
         self.waves = 0
+        self.most = 0
+        self.above = 0
+        self.suppressed = 0
+        self._ciphers = {}
 
-    def hop_ms(self):
+    def hop_ms(self, failed=0):
+        """Bound per hop of a node with failed rounds (ms)."""
         c = self.checker
-        return ((1 << (self.LOSSES + 1)) - 1) * c.imin_ms + WINDOW_SLOTS * c.slot_ms
+        rounds = max(self.LOSSES, failed)
+        return ((1 << (rounds + 1)) - 1) * c.imin_ms + WINDOW_SLOTS * c.slot_ms
+
+    def failed(self, name):
+        """Return the failed rounds counted for name in the current wave."""
+        return len(self.lost.get(name, set()) | self.quiet.get(name, set()))
 
     def new_version(self, now):
         c = self.checker
+        self._tally()
         self.issued = (now, c.root.routing.dodag.version)
         self.waves += 1
         hops = c.hops()
         self.depth = {}
+        self.parent = {}
         self.adopted = {}
         self.reported = set()
+        self.solicits = {}
+        self.lost = {}
+        self.quiet = {}
+        self.heard = {}
+        self.marks = {}
+        self.bases = {}
         for b in c.nodes():
             d = c.chain(b)
+            if d is not None:
+                self.parent[b.name] = c.preferred(b)
             self.depth[b.name] = d if d is not None else hops.get(b.name)
+        self._pending = set(self.parent.values())
+        self._observe()
+
+    def _waiting(self, address, version):
+        b = self.checker.net.boards.get(address)
+        if b is None or b is self.checker.root or b.engine is None or b.routing is None:
+            return False
+        return b.routing.dodag.version != version
+
+    def _suppressed(self, address):
+        """Return the Trickle counter ``suppressed`` of a board, None if it is off."""
+        b = self.checker.net.boards.get(address)
+        if b is None or b.engine is None or b.routing is None:
+            return None
+        return b.routing.dodag.trickle.suppressed
+
+    def _observe(self):
+        """Record the counter of each parent seen of the version for the first time."""
+        if not self._pending:
+            return
+        version = self.issued[1]
+        boards = self.checker.net.boards
+        for p in list(self._pending):
+            b = boards.get(p)
+            if b is not None and b.engine is not None and b.routing is not None:
+                if b.routing.dodag.version == version:
+                    self.bases[p] = b.routing.dodag.trickle.suppressed
+                    self._pending.discard(p)
+
+    def _quiet(self, name, r):
+        """True if name's parent suppressed an advertisement of the version in name's
+        round r, its information not heard by name in it (r ending now)."""
+        p = self.parent.get(name)
+        if p not in self.bases or r in self.heard.get(name, ()):
+            return False
+        count = self._suppressed(p)
+        mark = self.marks.get(name)
+        base = self.bases[p] if mark is None else max(mark, self.bases[p])
+        return count is not None and count > base
+
+    def _open(self, frame):
+        return decode_frame({}, frame, (self.checker.net.key,), self._ciphers) or ()
+
+    def aired(self, source, frame, start, end, receivers, fates):
+        if self.issued is None:
+            return
+        self._observe()
+        version = self.issued[1]
+        messages = None
+        if self._waiting(source, version):
+            messages = self._open(frame)
+            if any(m.port == DODAG_INFO and not len(m.payload) for m in messages):
+                r = self.solicits.get(source, 0)
+                if self._quiet(source, r):
+                    self.quiet.setdefault(source, set()).add(r)
+                p = self.parent.get(source)
+                self.marks[source] = self._suppressed(p) if p in self.bases else None
+                self.solicits[source] = r + 1
+                if p in receivers and fates[receivers.index(p)] != OK:
+                    self.lost.setdefault(source, set()).add(r + 1)
+        info = None
+        for dst, fate in zip(receivers, fates):
+            if fate == OK and self.parent.get(dst) != source:
+                continue
+            if not self._waiting(dst, version):
+                continue
+            if info is None:
+                try:
+                    h = decode_header(frame, len(frame))
+                except FormatError:
+                    return
+                if h.dodag_version != version or h.rank == RANK_INFINITE:
+                    return
+                if messages is None:
+                    messages = self._open(frame)
+                info = any(m.port == DODAG_INFO and len(m.payload) for m in messages)
+                if not info:
+                    return
+            r = self.solicits.get(dst, 0)
+            if fate == OK:  # from its parent
+                self.heard.setdefault(dst, set()).add(r)
+            else:
+                self.lost.setdefault(dst, set()).add(r)
 
     def sample(self, now):
         if self.issued is None:
             return
+        self._observe()
         t0, version = self.issued
         c = self.checker
         hops = c.hops()
+        boards = c.net.boards
+        root = c.root.name
         for b in c.nodes():
             n = b.name
             if n in self.adopted:
@@ -585,33 +788,79 @@ class VersionWave(Check):
                 continue
             if n not in hops or n in self.reported:
                 continue
-            depth = self.depth.get(n) or hops[n]
-            bound = depth * self.hop_ms()
-            if now - t0 > bound:
-                self.reported.add(n)
-                self.violate(
-                    now,
-                    (n,),
-                    "version %d not adopted %.1f s after issue, depth %d, bound %.1f s "
-                    "(version %d, preferred %s, rank %d)"
-                    % (
-                        version,
-                        (now - t0) / 1000,
-                        depth,
-                        bound / 1000,
-                        b.routing.dodag.version,
-                        _name(c.preferred(b)),
-                        b.engine.rank,
-                    ),
+            failed = self.failed(n)
+            hop = self.hop_ms(failed)
+            p = self.parent.get(n)
+            if p is not None and p != root and p not in self.adopted:
+                parent = boards.get(p)
+                if parent is not None and parent.engine is not None and p in hops:
+                    continue  # judged once its parent adopts
+                p = None  # the parent is gone: judged on its depth
+            if p is None:
+                depth = self.depth.get(n) or hops[n]
+                if now - t0 <= depth * hop:
+                    continue
+                how = "depth %d, %d failed rounds, bound %d x %.1f s" % (
+                    depth,
+                    failed,
+                    depth,
+                    hop / 1000,
                 )
+            else:
+                since = 0 if p == root else self.adopted[p]
+                if now - t0 - since <= hop:
+                    continue
+                how = "parent %s %s at %.1f s, %d failed rounds, hop bound %.1f s" % (
+                    _name(p),
+                    "issued it" if p == root else "adopted it",
+                    since / 1000,
+                    failed,
+                    hop / 1000,
+                )
+            self.reported.add(n)
+            self.violate(
+                now,
+                (n,),
+                "version %d not adopted %.1f s after issue: %s (version %d, preferred %s, "
+                "rank %d)"
+                % (
+                    version,
+                    (now - t0) / 1000,
+                    how,
+                    b.routing.dodag.version,
+                    _name(c.preferred(b)),
+                    b.engine.rank,
+                ),
+            )
+
+    def _tally(self):
+        for n in set(self.lost) | set(self.quiet) | set(self.solicits):
+            f = self.failed(n)
+            self.most = max(self.most, f)
+            if f > self.LOSSES:
+                self.above += 1
+            self.suppressed += len(self.quiet.get(n, ()))
+
+    def finish(self, now):
+        self._tally()
 
     def stats(self):
         if not self.waves:
             return ""
-        return "wave %.1f s (%.1f Imin; bound per hop %.1f s)" % (
-            self.slowest / 1000,
-            self.slowest / self.checker.imin_ms,
-            self.hop_ms() / 1000,
+        return (
+            "wave %.1f s (%.1f Imin; bound per hop %.1f s up to %d failed rounds; "
+            "most failed rounds %d, hops above %d: %d, rounds failed by a parent's "
+            "suppression %d)"
+            % (
+                self.slowest / 1000,
+                self.slowest / self.checker.imin_ms,
+                self.hop_ms() / 1000,
+                self.LOSSES,
+                self.most,
+                self.LOSSES,
+                self.above,
+                self.suppressed,
+            )
         )
 
 

@@ -196,10 +196,12 @@ medium's transmissions: MP11 (no preferred-parent cycle longer than
 7 (Imin + 8 slots)), MP10 (every node connected to the root has a route
 within Imin + h (S + W) after start and S + 2 Imin + 8 slots + h (S + W)
 after losing it, h its hop count, S the silence limit, W the answer window;
-every node adopts a new version within 7 Imin + 8 slots per hop of its
-depth), MP5 (every class 1 message delivered or reported failed, design
-exceptions apart), MP9 (time on air within the duty-cycle budget in every
-window, from the medium) and MP13 (tables and queues within their sizes).
+every node adopts a new version within (2^(f+1) - 1) Imin + 8 slots after
+its parent, f the failed rounds of its exchange (frames lost on the medium,
+its parent's Trickle suppressions), at least 2), MP5 (every class 1
+message delivered or reported failed, design exceptions apart), MP9 (time
+on air within the duty-cycle budget in every window, from the medium) and
+MP13 (tables and queues within their sizes).
 The bounds and their derivations are in the docstrings.
 
 The plan is every scenario × topology at 30 nodes on `LARGE_SEEDS` seeds

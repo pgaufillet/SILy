@@ -4,15 +4,17 @@ Small networks of real link engines with their routing (`mesh.routing.Routing`)
 on `sim.net`, SF7 (slot 52 ms, Imin 1.7 s), presence period 10 s. Each check
 runs once on a healthy network (no violation) and once with a defect
 injected into a core (a cycle kept, a node that never selects, a version
-ignored, a message dropped after its acknowledgement, a duty cycle not
-enforced, a table larger than its bound, a node never routed, a rootless
-cycle, a message still queued at the end): the check must fire, naming the
-nodes at fault. The false floats (`Floats`, counted, not a violation): a
-loss of grounding injected without a scenario event is counted, one after
-an event is not. The metrics (never a violation): a detach is a relay's
-when a child prefers the node, a leaf's otherwise (`Detaches`); a forward
-held past its sender's relay timeout is a late passive acknowledgement,
-held past the sender's retry a duplicate before the copy went on air, an
+ignored or not advertised, a message dropped after its acknowledgement, a
+duty cycle not enforced, a table larger than its bound, a node never
+routed, a rootless cycle, a message still queued at the end): the check
+must fire, naming the nodes at fault; the new version's DODAG information
+lost at a node (a hidden jammer) widens its bound instead. The false
+floats (`Floats`, counted, not a violation): a loss of grounding injected
+without a scenario event is counted, one after an event is not. The
+metrics (never a violation): a detach is a relay's when a child prefers
+the node, a leaf's otherwise (`Detaches`); a forward held past its
+sender's relay timeout is a late passive acknowledgement, held past the
+sender's retry a duplicate before the copy went on air, an
 attempt of a message queued before a parent switch an attempt to a hop
 other than the next hop (`Acknowledgements`); a failure reported to its
 sender is split by the origin's state (`Delivery.failures`). A relay's
@@ -26,11 +28,13 @@ time, closed at its switch-off, the other boards not counted.
 
 import unittest
 
+from dodagwatch import Air
+
 from mesh.dodag import DodagInfo
-from mesh.frame import ROOT
+from mesh.frame import RANK_INFINITE, ROOT
 from mesh.link import DELIVERED
 from mesh.neighbours import NeighbourTable
-from mesh.ports import ERROR
+from mesh.ports import DODAG_INFO, ERROR
 from mesh.profile import EU_869
 from mesh.reliable import ATTEMPTS
 from mesh.routing import Routing
@@ -52,7 +56,9 @@ from sim.invariants import (
     overload,
     repair_ms,
 )
+from sim.medium import OK
 from sim.net import Network
+from sim.trace import decode_frame
 
 _KEY = bytes(range(16))
 INFO = DodagInfo(0, 10, 60, 32, 56, EU_869)
@@ -217,30 +223,221 @@ class AttachmentTest(unittest.TestCase):
 
 
 class VersionWaveTest(unittest.TestCase):
-    """MP10 (global repair): a node that does not adopt the new version is reported."""
+    """MP10 (global repair): a node that does not adopt the new version is reported.
 
-    def run_line(self, defect):
+    On the line root - A - B, B is judged from A's adoption; the DODAG
+    information of the new version lost at B widens its bound per hop by
+    the failed rounds, an intact frame ignored or a silent parent does not.
+    """
+
+    def run_line(self, setup=None, hops=3):
         net = build((ROOT, A, B), line(A, B))
         check = VersionWave()
         checker = Checker(net, [check])
         checker.start()
-        if defect:
-            net.at(FORMED - 1, setattr, net.boards[B].routing.dodag, "_adopt", lambda *a: None)
+        if setup is not None:
+            setup(net)
         net.at(FORMED, checker.global_repair)
-        net.run(FORMED + 3 * check.hop_ms() + 5000)
+        net.run(FORMED + hops * check.hop_ms() + 5000)
         checker.finish()
         return violations(checker, "MP10"), check
 
     def test_wave_within_bound(self):
-        found, check = self.run_line(False)
+        found, check = self.run_line()
         self.assertEqual(found, [])
         self.assertEqual(sorted(check.adopted), [A, B])
 
-    def test_version_ignored_reported(self):
-        found, check = self.run_line(True)
+    def test_lost_rounds_extend_the_hop(self):
+        # A hidden jammer, heard by B only, starts a frame with each of A's
+        # first JAMS frames carrying the new version's DODAG information:
+        # they collide at B, which still hears A's presences, solicits and
+        # stays attached. A's Trickle may suppress an answer of a round
+        # (the root's information heard): that round fails too.
+        jams = [JAMS]
+        air = []
+        trickle = []
+
+        def jam(net):
+            jammer = net.sniffer(J)
+            net.medium.link(J, B)
+            _at_issue(net, trickle)
+            root = net.boards[ROOT].routing.dodag
+            port = net.boards[A].port
+            send = port.transmit
+            ciphers = {}
+
+            def transmit(frame):
+                send(frame)
+                if jams[0] and net.now >= FORMED:
+                    rec = {}
+                    if _info(rec, frame, ciphers) and rec["v"] == root.version:
+                        jams[0] -= 1
+                        jammer.port.transmit(bytes(len(frame)))
+
+            port.transmit = transmit
+            air.append(Air(net.medium, _KEY, INFO.presence_s * 1000))
+
+        found, check = self.run_line(jam, 6)
+        net = check.checker.net
+        self.assertEqual(found, [])
+        self.assertEqual(jams, [0])
+        self.assertEqual(sorted(check.adopted), [A, B])
+        self.assertEqual(net.boards[B].routing.parents.preferred, A)
+        failed = check.failed(B)
+        self.assertTrue(failed >= 3)
+        lost, quiet = check.lost.get(B, set()), check.quiet.get(B, set())
+        self.assertEqual(failed, len(lost | quiet))
+        self.assertEqual(lost, _rounds(air[0], B, A, _version(net), True)[0])
+        self.assertTrue(len(quiet) <= trickle[0].suppressed - trickle[1])
+        self.assertTrue(check.adopted[B] - check.adopted[A] > check.hop_ms())
+        self.assertTrue(check.adopted[B] - check.adopted[A] <= check.hop_ms(failed))
+
+    def test_suppressed_rounds_extend_the_hop(self):
+        # A's Trickle suppresses its first QUIET decisions of the new version
+        # (as if it had heard the root's information k times in each
+        # interval): B's rounds fail without a frame lost.
+        trickle = []
+
+        def setup(net):
+            _quieten(net, lambda i: i < QUIET)
+            _at_issue(net, trickle)
+
+        found, check = self.run_line(setup, 6)
+        self.assertEqual(found, [])
+        self.assertEqual(sorted(check.adopted), [A, B])
+        quiet = check.quiet.get(B, set())
+        self.assertTrue(len(quiet) >= 3)
+        self.assertTrue(len(quiet) <= trickle[0].suppressed - trickle[1])
+        self.assertEqual(check.failed(B), len(check.lost.get(B, set()) | quiet))
+        self.assertTrue(check.adopted[B] - check.adopted[A] > check.hop_ms())
+
+    def test_ignored_information_not_excused(self):
+        # B ignores the new version; A's Trickle suppresses every other
+        # decision of it: the rounds in which A's information reached B
+        # intact do not fail, B is reported.
+        air = []
+
+        def setup(net):
+            net.at(FORMED - 1, setattr, net.boards[B].routing.dodag, "_adopt", lambda *a: None)
+            _quieten(net, lambda i: i % 2 == 0)
+            air.append(Air(net.medium, _KEY, INFO.presence_s * 1000))
+
+        found, check = self.run_line(setup)
         self.assertEqual([x.nodes for x in found], [(B,)])
-        self.assertTrue(found[0].time > FORMED + 2 * check.hop_ms())
+        heard = _rounds(air[0], B, A, _version(check.checker.net), False)[1]
+        self.assertTrue(heard)
+        self.assertEqual(check.heard.get(B), heard)
+        self.assertTrue(check.quiet.get(B))
+        self.assertEqual(check.quiet[B] & heard, set())
+        late = found[0].time - FORMED - check.adopted[A]
+        bound = check.hop_ms(check.failed(B))
+        self.assertTrue(check.hop_ms() < late <= bound + check.checker.every_ms)
+
+    def test_parent_silence_not_excused(self):
+        # A adopts the new version, then advertises nothing: B's rounds
+        # fail with no frame lost (but for a rare solicitation of B
+        # colliding at A), its bound per hop stays the one without loss.
+        def silence(net):
+            net.at(FORMED, setattr, net.boards[A].routing.dodag, "_advertise", lambda urgent: None)
+
+        found, check = self.run_line(silence)
+        self.assertEqual([x.nodes for x in found], [(B,)])
         self.assertEqual(list(check.adopted), [A])
+        self.assertIn("parent 00a1 adopted it", found[0].detail)
+        late = found[0].time - FORMED - check.adopted[A]
+        bound = check.hop_ms(check.failed(B))  # failed rounds at the end, at least those then
+        self.assertTrue(check.hop_ms() < late <= bound + check.checker.every_ms)
+
+    def test_version_ignored_reported(self):
+        def ignore(net):
+            net.at(FORMED - 1, setattr, net.boards[B].routing.dodag, "_adopt", lambda *a: None)
+
+        found, check = self.run_line(ignore)
+        self.assertEqual([x.nodes for x in found], [(B,)])
+        self.assertEqual(list(check.adopted), [A])
+        late = found[0].time - FORMED - check.adopted[A]
+        bound = check.hop_ms(check.failed(B))  # the frames B ignored were intact, not counted
+        self.assertTrue(check.hop_ms() < late <= bound + check.checker.every_ms)
+
+
+J = 0x00F1  # a jammer (a raw radio), heard by B only
+JAMS = 7  # frames of A jammed at B
+
+
+QUIET = 7  # decisions of A suppressed
+
+
+def _at_issue(net, out):
+    """Append A's Trickle and its count of suppressions to out at the issue."""
+
+    def mark():
+        t = net.boards[A].routing.dodag.trickle
+        out.extend((t, t.suppressed))
+
+    net.at(FORMED, mark)
+
+
+def _quieten(net, chosen):
+    """From the issue, A's Trickle suppresses its decisions i of the new version for
+    which chosen(i), as if it had heard the version's information k times in the
+    interval."""
+    t = net.boards[A].routing.dodag.trickle
+    decide = t._decide
+    count = [0]
+
+    def deciding():
+        if net.now >= FORMED and net.boards[A].routing.dodag.version == _version(net):
+            if chosen(count[0]):
+                t.info_count = t.count = t.k
+            count[0] += 1
+        return decide()
+
+    t._decide = deciding
+
+
+def _version(net):
+    return net.boards[ROOT].routing.dodag.version
+
+
+def _info(rec, frame, ciphers):
+    """True if frame carries a DODAG information message; its header fields into rec."""
+    messages = decode_frame(rec, frame, (_KEY,), ciphers) or ()
+    return any(m.port == DODAG_INFO and len(m.payload) for m in messages)
+
+
+def _rounds(air, node, parent, version, adopts):
+    """Return (lost, heard), rounds of node (indexed by its solicitations on air) from
+    the frames of air begun since the issue (until it hears the version's DODAG
+    information when it adopts it): lost, a frame with that information lost at node or
+    the solicitation opening the round lost at parent; heard, parent's frame with that
+    information intact at node."""
+    ciphers = {}
+    solicits = 0
+    lost, heard = set(), set()
+    for x in air.frames:
+        source, frame, fates = x[0], x[3], x[4]
+        if x[1] < FORMED:
+            continue
+        if source == node:
+            messages = air.opened(x)[1]
+            if any(m.port == DODAG_INFO and not len(m.payload) for m in messages):
+                solicits += 1
+                if fates.get(parent, OK) != OK:
+                    lost.add(solicits)
+            continue
+        rec = {}
+        if node not in fates or not _info(rec, frame, ciphers):
+            continue
+        if rec["v"] != version or rec["r"] == RANK_INFINITE:
+            continue
+        if fates[node] != OK:
+            lost.add(solicits)
+            continue
+        if source == parent:
+            heard.add(solicits)
+        if adopts:
+            break
+    return lost, heard
 
 
 class DeliveryTest(unittest.TestCase):
